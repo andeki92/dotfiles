@@ -50,7 +50,7 @@ allowed_repos = ["myorg/repo-a", "myorg/service-*"]
 	assert.deepEqual(parsed.github.allowed_repos, ["myorg/repo-a", "myorg/service-*"]);
 });
 
-test("loadSandboxConfig merges sandbox.toml with sandbox.local.toml overrides", () => {
+test("loadSandboxConfig aggregates repository lists and overrides scalar settings", () => {
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-sandbox-cfg-"));
 	const baseFile = path.join(tmp, "sandbox.toml");
 	const localFile = path.join(tmp, "sandbox.local.toml");
@@ -66,7 +66,7 @@ extra_allowed_hosts = ["registry.example.com"]
 
 [github]
 use_host_auth = false
-allowed_repos = []
+allowed_repos = ["shared/baseline", "MYORG/my-repo"]
 `,
 		);
 		fs.writeFileSync(
@@ -92,19 +92,51 @@ user_name = "Local Dev"
 			"artifacts.internal",
 		]);
 		assert.equal(cfg.github.useHostAuth, true);
-		assert.deepEqual(cfg.github.allowedRepos, ["myorg/my-repo"]);
+		assert.deepEqual(cfg.github.allowedRepos, ["shared/baseline", "MYORG/my-repo", "myorg/my-repo"]);
+		const policy = loadEgressPolicy({}, cfg);
+		assert.deepEqual(policy.allowedGitHubRepos, ["shared/baseline", "myorg/my-repo"]);
+		assert.equal(isGitHubRepoAllowed("shared/baseline", policy.allowedGitHubRepos), true);
+		assert.equal(isGitHubRepoAllowed("myorg/my-repo", policy.allowedGitHubRepos), true);
+		assert.equal(isGitHubRepoAllowed("other/repo", policy.allowedGitHubRepos), false);
 		assert.equal(cfg.git.userName, "Local Dev");
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
 });
 
-test("tracked sandbox defaults parse and deny repositories without local overrides", () => {
+test("empty file lists never erase grants, but an empty aggregate still denies access", () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-sandbox-lists-"));
+	const baseFile = path.join(tmp, "sandbox.toml");
+	const localFile = path.join(tmp, "sandbox.local.toml");
+	try {
+		for (const [globalRules, localRules, expected] of [
+			[["shared/baseline"], [], ["shared/baseline"]],
+			[[], ["private-org/*"], ["private-org/*"]],
+			[[], [], []],
+		]) {
+			fs.writeFileSync(baseFile, `[github]\nallowed_repos = ${JSON.stringify(globalRules)}\n`);
+			fs.writeFileSync(localFile, `[github]\nallowed_repos = ${JSON.stringify(localRules)}\n`);
+			const cfg = loadSandboxConfig({}, baseFile);
+			const policy = loadEgressPolicy({}, cfg);
+			assert.deepEqual(policy.allowedGitHubRepos, expected);
+			assert.equal(isGitHubRepoAllowed("other/repo", policy.allowedGitHubRepos), false);
+			assert.deepEqual(
+				loadEgressPolicy({ PI_SANDBOX_GH_ALLOWED_REPOS: "" }, cfg).allowedGitHubRepos,
+				[],
+			);
+		}
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("tracked sandbox defaults permit only the dotfiles repository without local overrides", () => {
 	const configPath = new URL("../../../../../.config/sandbox.toml", import.meta.url);
 	const cfg = loadSandboxConfig({}, fileURLToPath(configPath), `${fileURLToPath(configPath)}.missing`);
 	assert.equal(cfg.loadedFiles.length, 1);
 	const policy = loadEgressPolicy({}, cfg);
-	assert.deepEqual(policy.allowedGitHubRepos, []);
+	assert.deepEqual(policy.allowedGitHubRepos, ["andeki92/dotfiles"]);
+	assert.equal(evaluateGitHubRepoAccess("https://github.com/andeki92/dotfiles.git", policy.allowedGitHubRepos).allowed, true);
 	assert.equal(evaluateGitHubRepoAccess("https://github.com/example/public.git", policy.allowedGitHubRepos).allowed, false);
 });
 

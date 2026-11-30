@@ -182,7 +182,9 @@ function mergeTomlIntoConfig(target: SandboxFileConfig, table: TomlTable): void 
 		const repos = expectOptionalStringArray(github.allowed_repos, "github.allowed_repos");
 		if (tokenFile !== undefined) target.github.tokenFile = tokenFile;
 		if (useHostAuth !== undefined) target.github.useHostAuth = useHostAuth;
-		if (repos !== undefined) target.github.allowedRepos = repos;
+		if (repos !== undefined) {
+			target.github.allowedRepos = [...(target.github.allowedRepos ?? []), ...repos];
+		}
 	}
 
 	const git = expectTable(table.git, "git");

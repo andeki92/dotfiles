@@ -141,7 +141,9 @@ allowed_repos = ["my-org/my-repo", "my-org/service-*"]
 extra_allowed_hosts = ["registry.internal.example"]
 ```
 
-The tracked default has `allowed_repos = []`. Put actual organization/repository rules in `~/.config/sandbox.local.toml` (not tracked defaults). If creating it in this checkout at `config/pi/.config/sandbox.local.toml`, ensure it is linked or copied to `~/.config/sandbox.local.toml`; an existing Stow installation may not automatically link a newly created file. Restart Pi after changing configuration or policy; an existing VM keeps its startup policy.
+The tracked global config permits `andeki92/dotfiles`. Repository rules from `sandbox.toml` and `sandbox.local.toml` are **aggregated**, normalized, and deduplicated; a local empty list does not remove global grants. Keep private organization/repository rules in the gitignored `~/.config/sandbox.local.toml`. The final combined list must be non-empty to allow any GitHub access. If creating it in this checkout at `config/pi/.config/sandbox.local.toml`, ensure it is linked or copied to `~/.config/sandbox.local.toml`; an existing Stow installation may not automatically link a newly created file. Restart Pi after changing configuration or policy; an existing VM keeps its startup policy.
+
+`PI_SANDBOX_GH_ALLOWED_REPOS` replaces the combined file-based list rather than appending to it; setting it to an empty string revokes all repository access for that session.
 
 Environment variables (`PI_SANDBOX_GH_TOKEN`, `PI_SANDBOX_GH_USE_HOST_AUTH`, `PI_SANDBOX_GH_ALLOWED_REPOS`, `PI_SANDBOX_IMAGE`, `PI_SANDBOX_EXTRA_ALLOWED_HOSTS`, `PI_SANDBOX_CONFIG`) still override file settings for one-off invocations.
 
@@ -167,7 +169,7 @@ The custom guest image **`pi-sandbox:latest`** (built automatically by `scripts/
    - `gh` sends `Authorization: token <placeholder>` (REST/GraphQL) and `git` sends `Authorization: Basic base64(x-access-token:<placeholder>)` via `gh auth git-credential`.
    - Gondolin intercepts HTTPS on the host, decodes Basic/Bearer headers, and substitutes the real token **only** for `github.com`, `api.github.com`, and `uploads.github.com`.
    - Sending `$GH_TOKEN` to any other host (even allowlisted hosts like `registry.npmjs.org`) is blocked with `403 Forbidden`.
-   - `[github] allowed_repos` is always enforced, even without authentication. **Empty or missing means no GitHub access**, not token-scoped unrestricted access. Keep repository/organization rules only in the gitignored `~/.config/sandbox.local.toml`.
+   - `[github] allowed_repos` is always enforced, even without authentication. **An empty combined list means no GitHub access**, not token-scoped unrestricted access. Global and local rules are additive; keep private repository/organization rules only in the gitignored `~/.config/sandbox.local.toml`.
    - Git, repository REST API, uploads, raw files, and codeload archives must match a repository rule. GraphQL, repository discovery/listing/search, and opaque object download URLs are blocked because they cannot be reliably repository-scoped. Some release downloads that redirect to opaque object hosts will therefore fail closed.
    - `gh repo clone` and `gh pr create` use GraphQL and are not supported by this policy. Clone using `clone_url=$(gh api repos/OWNER/REPO --jq .clone_url) && git clone "$clone_url"`. Create PRs using REST instead: `gh api --method POST repos/OWNER/REPO/pulls -f title="..." -f head="feature-branch" -f base="main" -f body="..."`.
    - A fine-grained repository-scoped PAT is still recommended as defense in depth; it never replaces the host allowlist. Package registries remain reachable under the separate hostname policy; this is not a content filter on packages or modules.

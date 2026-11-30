@@ -859,14 +859,14 @@ export default function (pi: ExtensionAPI) {
 		if (event.systemPromptOptions) {
 			const ghNote = activeGhAuthSource
 				? "GitHub CLI (`gh`) and HTTPS `git` are authenticated via host-substituted secret placeholders (never print or attempt to extract real tokens; use `gh` for GitHub workflows and repository-scoped `gh api` REST calls; local git and gh-authenticated git transports remain available)."
-				: "GitHub token injection is not enabled for this session (use gh for GitHub workflows; configure authentication and a non-empty `[github] allowed_repos` in `~/.config/sandbox.local.toml`; an empty allowlist denies public and private repository access).";
+				: "GitHub token injection is not enabled for this session (use gh for GitHub workflows; configure host-side authentication; `[github] allowed_repos` combines global and local config rules; an empty combined allowlist denies public and private repository access).";
 			event.systemPromptOptions.sections = {
 				...event.systemPromptOptions.sections,
 				gondolin_sandbox: [
 					`Built-in file and shell tools run inside an isolated Gondolin Linux micro-VM (${activeBackend?.vmm ?? "krun"}, image ${activeBackend?.imagePath ?? "alpine-base"}).`,
 					`The project working directory is mounted read-write at ${workspace}.`,
 					ghNote,
-					"Use gh-first GitHub workflows. Repository access is host-enforced for every client; empty allowed_repos denies all GitHub access. GraphQL and repository discovery are blocked; use repository-scoped gh api REST calls.",
+					"Use gh-first GitHub workflows. Repository access is host-enforced for every client; an empty combined allowed_repos denies all GitHub access. GraphQL and repository discovery are blocked; use repository-scoped gh api REST calls.",
 					"Host files outside the project (~/.kube, ~/.oci, ~/.ssh, ~/.pi, /mnt/c), host environment variables, and non-allowlisted network hosts are unavailable inside the VM.",
 				].join("\n"),
 			};

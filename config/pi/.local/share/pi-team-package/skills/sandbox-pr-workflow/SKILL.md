@@ -7,7 +7,7 @@ description: Use when cloning a repository, making changes, and opening a pull r
 
 Follow these steps when shipping changes from inside the sandbox:
 
-1. **Check scope first**: The host must configure authentication and a non-empty `[github] allowed_repos` in the gitignored `~/.config/sandbox.local.toml`. Empty means no GitHub access, including public repositories. Never broaden scope or inspect credentials to work around a denial.
+1. **Check scope first**: The host must configure authentication and a non-empty combined `[github] allowed_repos` from global `sandbox.toml` and gitignored `sandbox.local.toml`. File-based rules are additive; private rules belong only in the local file. An empty combined list means no GitHub access, including public repositories. Never broaden scope or inspect credentials to work around a denial.
 2. **Use gh-first workflows**: Resolve the clone URL through repository-scoped REST with `clone_url=$(gh api repos/<owner>/<repo> --jq .clone_url)` and then `git clone "$clone_url"` (stop if the API lookup fails). `gh repo clone` uses GraphQL and is blocked. Use local git for branches, staging, commits, and the Git transport that gh authenticates (for example `git push -u origin <branch>`). gh is the GitHub workflow/authentication interface, not a replacement for the Git implementation; direct Git transport is still subject to the same host-side repository guard.
 3. **Keep changes minimal and verified**: Run the repository's own tests and linters inside the VM before committing.
 4. **Never inspect or log tokens**: `GH_TOKEN` / `GITHUB_TOKEN` in the VM are host-substituted placeholders; let git and gh use them transparently without printing credentials.

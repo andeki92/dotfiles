@@ -34,13 +34,14 @@ token_file = "~/.config/sandbox-gh-token"
 # Pair with `allowed_repos` to limit which repos the VM can touch.
 use_host_auth = false
 #
-# Host-side GitHub repository allowlist. Empty means NO GitHub access,
+# Global and local repository allowlists are combined and deduplicated.
+# An empty combined list means NO GitHub access,
 # including public repositories. Put private owner/repo or owner/* rules only
 # in the gitignored ~/.config/sandbox.local.toml, never in tracked defaults.
 # Enforced regardless of client (gh, git, curl) or authentication.
 # GraphQL and unscoped API/object endpoints are always blocked; use gh api
 # with repository-scoped REST endpoints instead of gh pr create.
-allowed_repos = []
+allowed_repos = ["andeki92/dotfiles"]
 
 [git]
 # Optional commit author overrides inside the VM (defaults to host `git config`).
