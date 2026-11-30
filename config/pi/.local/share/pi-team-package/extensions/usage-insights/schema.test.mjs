@@ -56,7 +56,7 @@ test("exportUsageEvent writes valid v1 JSONL with strictly allowlisted metadata 
 			durationMs: 60000,
 			sessionId: "sess-123",
 			repoName: "my-repo",
-			piVersion: "1.6.0",
+			piVersion: "1.7.0",
 			teamPackageVersion: "0.1.0",
 			mode: "print",
 			startReason: "startup",

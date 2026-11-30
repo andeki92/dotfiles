@@ -1,6 +1,6 @@
 # pi — Pi Coding Agent Baseline (Sandbox, Distribution, Usage Insights)
 
-Baseline setup for running the [Pi coding agent](https://docs.pi.dev) (pinned to `1.6.0`) inside a fail-closed [Gondolin](https://github.com/earendil-works/gondolin) Linux micro-VM with pinned extensions, `codemode` enabled by default, and metadata-only usage telemetry.
+Baseline setup for running the [Pi coding agent](https://docs.pi.dev) (pinned to `1.7.0`) inside a fail-closed [Gondolin](https://github.com/earendil-works/gondolin) Linux micro-VM with pinned extensions, `codemode` enabled by default, and metadata-only usage telemetry.
 
 > Files under `config/pi/` are stowed into `~/.config/sandbox.toml` and `~/.local/` (`~/.local/bin/` and `~/.local/share/pi-team-package/`). `~/.pi/agent/` is intentionally **not** stowed so Pi's credentials (`auth.json`), sessions, trust store (`trust.json`), and managed releases never land in `.dotfiles`.
 
@@ -65,7 +65,7 @@ stow -R pi zsh
 
 `scripts/pi-bootstrap.sh` is idempotent and:
 1. Stows `config/pi` (`~/.config/sandbox.toml`, `~/.local/bin/pi-self-update`, `~/.local/bin/pi-usage-report`, `~/.local/share/pi-team-package`).
-2. Installs pinned Pi `1.6.0` using Pi's official release lockfiles (`https://pi.dev/api/installer/releases/1.6.0/package{,-lock}.json`) into `~/.pi/agent/install/`.
+2. Installs pinned Pi `1.7.0` using Pi's official release lockfiles (`https://pi.dev/api/installer/releases/1.7.0/package{,-lock}.json`) into `~/.pi/agent/install/`.
 3. Installs the team package's runtime dependencies (`npm ci --ignore-scripts --include=optional`).
 4. Links `~/.pi/agent/AGENTS.md` and merges `~/.pi/agent/settings.json` (`defaultProjectTrust: "ask"`, `defaultTools: ["+codemode"]`, `codemode.mode: "on"`, `selfUpdateCommand`, pinned packages) without clobbering personal model/theme preferences.
 5. Writes `~/.pi/agent/extensions/subagent/config.json` with `forceTopLevelAsync: true` so `pi-subagents` never launches unsandboxed foreground children.
@@ -90,7 +90,7 @@ Versions only move when `config/pi/.local/share/pi-team-package/pi-pin.json` (an
    ```
    Running `pi update` directly routes through `pi-self-update` (via `PI_SELF_UPDATE_COMMAND` and `settings.json`'s `selfUpdateCommand`), which refuses to jump ahead of `pi-pin.json` and only syncs to the pinned version.
 
-### Verified Package Pin Syntax (Pi 1.6.0)
+### Verified Package Pin Syntax (Pi 1.7.0)
 - **npm**: `npm:pkg@1.2.3` or `npm:@scope/pkg@1.2.3` (exact versions stay pinned on `pi update --extensions`).
 - **git**: `git:github.com/<org>/<repo>@v1.2.3` or `@<commit-sha>` (tags and commits stay pinned).
 - **local**: `~/.local/share/pi-team-package` (loaded in-place; swap to the `git:...` URL once moved to its own repo).
@@ -222,7 +222,7 @@ Written locally as append-only JSONL (`0600`) to `${XDG_STATE_HOME:-~/.local/sta
   "durationMs": 252000,
   "sessionId": "uuid-or-ephemeral",
   "repoName": "payments-service",
-  "piVersion": "1.6.0",
+  "piVersion": "1.7.0",
   "teamPackageVersion": "0.1.0",
   "mode": "tui",
   "startReason": "startup",

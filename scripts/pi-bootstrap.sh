@@ -109,10 +109,12 @@ const merged = {
     ...template.codemode,
     ...(existing.codemode && typeof existing.codemode === "object" ? existing.codemode : {}),
   },
-  enableInstallTelemetry: template.enableInstallTelemetry,
   enableAnalytics: template.enableAnalytics,
   selfUpdateCommand: template.selfUpdateCommand,
 };
+
+// Pi 1.7 removed install telemetry and its setting; clean up older baselines.
+delete merged.enableInstallTelemetry;
 
 // Express the resolved team package path portably with `~/` when under $HOME,
 // otherwise keep the resolved absolute path (supports custom XDG_DATA_HOME / PI_TEAM_PACKAGE_DIR).
