@@ -151,7 +151,7 @@ fi
 printf '\n=== 3. Live sandboxed Pi session (RPC mode + sandbox.toml + decoy creds/env/egress + git/gh) ===\n'
 RPC_RESULTS="$WORK_TMP/rpc-results.json"
 
-# Drive sandbox config via a temporary sandbox.toml + 0600 token_file (same UX as ~/.config/sandbox.toml)
+# Drive sandbox config via tracked-style defaults, local scope, and a 0600 token_file.
 DECOY_CFG_DIR="$DECOY_HOME/.config"
 mkdir -p "$DECOY_CFG_DIR"
 printf 'DECOY_SCOPED_GH_SECRET_NEVER_IN_VM\n' > "$DECOY_CFG_DIR/sandbox-gh-token"
@@ -166,6 +166,10 @@ extra_allowed_hosts = []
 [github]
 token_file = "$DECOY_CFG_DIR/sandbox-gh-token"
 use_host_auth = false
+allowed_repos = []
+EOF
+cat > "$DECOY_CFG_DIR/sandbox.local.toml" <<EOF
+[github]
 allowed_repos = ["octocat/Hello-World"]
 EOF
 
@@ -261,6 +265,7 @@ try {
     type: "bash",
     command: 'curl -sS -i --max-time 8 -H "Authorization: Bearer $GH_TOKEN" https://registry.npmjs.org/-/ping 2>&1 || true',
   });
+  // Test the Git transport directly: decoy token cannot authenticate gh API calls.
   checks.ghCloneAllowed = await send({
     type: "bash",
     command: "git clone --depth 1 https://github.com/octocat/Hello-World.git /tmp/test-clone 2>&1 && ls /tmp/test-clone/README",

@@ -561,23 +561,16 @@ export default function (pi: ExtensionAPI) {
 						},
 					}
 				: {}),
-			...(egress.allowedGitHubRepos.length > 0
-				? {
-						onRequest: async (request: Request) => {
-							const verdict = evaluateGitHubRepoAccess(
-								request.url,
-								egress.allowedGitHubRepos,
-							);
-							if (!verdict.allowed) {
-								throw new HttpRequestBlockedError(
-									verdict.reason || "GitHub repository blocked by sandbox policy",
-									403,
-									"Forbidden",
-								);
-							}
-						},
-					}
-				: {}),
+			onRequest: async (request: Request) => {
+				const verdict = evaluateGitHubRepoAccess(request.url, egress.allowedGitHubRepos);
+				if (!verdict.allowed) {
+					throw new HttpRequestBlockedError(
+						verdict.reason || "GitHub repository blocked by sandbox policy",
+						403,
+						"Forbidden",
+					);
+				}
+			},
 		});
 
 		const guestEnv = buildGuestEnv(process.env, hookEnv, gitIdentity);
@@ -703,7 +696,7 @@ export default function (pi: ExtensionAPI) {
 					`Trusted skill mounts (ro): ${activeSkillMounts.length}`,
 					`Guest shell: ${shellPath}`,
 					`GitHub auth (host-substituted placeholder): ${activeGhAuthSource ?? "none (configure [github] in ~/.config/sandbox.toml or sandbox.local.toml)"}`,
-					`GitHub repo allowlist: ${activeAllowedRepos.length > 0 ? activeAllowedRepos.join(", ") : "(none — enforced by token scope)"}`,
+					`GitHub repo allowlist: ${activeAllowedRepos.length > 0 ? activeAllowedRepos.join(", ") : "(empty — all GitHub repository access denied)"}`,
 					`Egress policy (${activeEgressSource}): ${activeAllowedHosts.length} allowlisted host(s), internal ranges blocked, synthetic DNS`,
 				].join("\n"),
 				"info",
@@ -865,14 +858,15 @@ export default function (pi: ExtensionAPI) {
 		const workspace = activeBackend?.guestWorkspace ?? "/workspace";
 		if (event.systemPromptOptions) {
 			const ghNote = activeGhAuthSource
-				? "GitHub CLI (`gh`) and HTTPS `git` are authenticated via host-substituted secret placeholders (never print or attempt to extract real tokens; use `gh repo clone`, `git`, and `gh pr create` normally)."
-				: "GitHub token injection is not enabled for this session (public HTTPS clones work; configure `[github]` in `~/.config/sandbox.toml` or `~/.config/sandbox.local.toml` for private clones, pushes, and `gh pr create`).";
+				? "GitHub CLI (`gh`) and HTTPS `git` are authenticated via host-substituted secret placeholders (never print or attempt to extract real tokens; use `gh` for GitHub workflows and repository-scoped `gh api` REST calls; local git and gh-authenticated git transports remain available)."
+				: "GitHub token injection is not enabled for this session (use gh for GitHub workflows; configure authentication and a non-empty `[github] allowed_repos` in `~/.config/sandbox.local.toml`; an empty allowlist denies public and private repository access).";
 			event.systemPromptOptions.sections = {
 				...event.systemPromptOptions.sections,
 				gondolin_sandbox: [
 					`Built-in file and shell tools run inside an isolated Gondolin Linux micro-VM (${activeBackend?.vmm ?? "krun"}, image ${activeBackend?.imagePath ?? "alpine-base"}).`,
 					`The project working directory is mounted read-write at ${workspace}.`,
 					ghNote,
+					"Use gh-first GitHub workflows. Repository access is host-enforced for every client; empty allowed_repos denies all GitHub access. GraphQL and repository discovery are blocked; use repository-scoped gh api REST calls.",
 					"Host files outside the project (~/.kube, ~/.oci, ~/.ssh, ~/.pi, /mnt/c), host environment variables, and non-allowlisted network hosts are unavailable inside the VM.",
 				].join("\n"),
 			};

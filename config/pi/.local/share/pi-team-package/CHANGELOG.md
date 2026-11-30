@@ -7,3 +7,8 @@
 - Metadata-only local JSONL usage insights extension (`extensions/usage-insights/`) with versioned schema (`v1`) and OTLP sink seam.
 - Sandbox PR workflow skill (`skills/sandbox-pr-workflow/`) and diff review prompt (`prompts/diff-review.md`).
 - Team templates (`templates/AGENTS.md`, `templates/settings.template.json`, `templates/subagents.config.json`).
+
+## Unreleased
+
+- Deny GitHub repository access by default, including public repositories; enforce local repository rules across Git, REST, raw files, and archives. Block unscoped discovery, GraphQL, and opaque object URLs; remove GitLab from default egress.
+- Use gh-first GitHub workflows with repository-scoped REST PR creation, retaining gh-authenticated Git transport and local Git operations. Keep organization scopes in gitignored sandbox.local.toml.

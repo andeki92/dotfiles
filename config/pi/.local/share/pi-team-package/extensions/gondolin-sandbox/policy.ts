@@ -5,7 +5,7 @@ import path from "node:path";
 import { parseToml, type TomlTable } from "./toml.ts";
 
 /**
- * Default-deny egress allowlist: only package registries and common git hosts
+ * Default-deny egress allowlist: only package registries and repository-scoped GitHub hosts
  * are reachable over mediated HTTP(S). Internal/private/metadata IP ranges are
  * always blocked by Gondolin (`blockInternalRanges: true`).
  *
@@ -20,7 +20,6 @@ export const DEFAULT_ALLOWED_HOSTS: readonly string[] = [
 	"raw.githubusercontent.com",
 	"objects.githubusercontent.com",
 	"codeload.github.com",
-	"gitlab.com",
 	// JavaScript / Node registries
 	"registry.npmjs.org",
 	// Python registries
@@ -262,7 +261,7 @@ function isSafeRepoPattern(pattern: string): boolean {
 /**
  * Validates and deduplicates host or repository restriction patterns.
  * Fails closed (throws) on any invalid entry so a malformed restriction can
- * NEVER silently collapse to `[]` and disable enforcement.
+ * NEVER silently broaden access. An empty repository list denies all access.
  */
 function validateAndDedupe(
 	values: readonly string[],
@@ -398,7 +397,7 @@ export function resolveGitHubAuth(
 }
 
 export function isGitHubRepoAllowed(repoSlug: string, allowedPatterns: readonly string[]): boolean {
-	if (allowedPatterns.length === 0) return true;
+	if (allowedPatterns.length === 0) return false;
 	const normalized = repoSlug.trim().toLowerCase().replace(/\.git$/, "");
 	for (const pattern of allowedPatterns) {
 		const p = pattern.trim().toLowerCase().replace(/\.git$/, "");
@@ -414,17 +413,14 @@ export function isGitHubRepoAllowed(repoSlug: string, allowedPatterns: readonly 
 }
 
 /**
- * Host-side check for GitHub HTTP/Git/REST requests when `allowed_repos` is set.
- * Blocks `/graphql` unconditionally under `allowed_repos` because arbitrary GraphQL
- * documents (e.g. inline `repository(owner: ..., name: ...)` arguments or aliases)
- * cannot be safely repo-scoped from request variables alone.
+ * Host-side repository guard, applied regardless of client or authentication.
+ * Only explicitly scoped GitHub routes are permitted. GraphQL, repository
+ * discovery, and opaque object URLs cannot be safely scoped and fail closed.
  */
 export function evaluateGitHubRepoAccess(
 	urlString: string,
 	allowedRepos: readonly string[],
 ): { allowed: boolean; reason?: string } {
-	if (allowedRepos.length === 0) return { allowed: true };
-
 	let url: URL;
 	try {
 		url = new URL(urlString);
@@ -433,46 +429,44 @@ export function evaluateGitHubRepoAccess(
 	}
 
 	const host = url.hostname.toLowerCase();
-	const segments = url.pathname.split("/").filter(Boolean);
-
-	if (host === "github.com") {
-		if (segments.length >= 2) {
-			const owner = segments[0];
-			const repo = segments[1].replace(/\.git$/i, "");
-			const nonRepoPrefixes = new Set(["login", "settings", "notifications", "features", "about"]);
-			if (!nonRepoPrefixes.has(owner.toLowerCase())) {
-				const slug = `${owner}/${repo}`;
-				if (!isGitHubRepoAllowed(slug, allowedRepos)) {
-					return {
-						allowed: false,
-						reason: `GitHub repository "${slug}" is not in allowed_repos`,
-					};
-				}
-			}
-		}
-		return { allowed: true };
+	const githubHosts = new Set([
+		...GITHUB_SECRET_HOSTS,
+		"raw.githubusercontent.com",
+		"codeload.github.com",
+		"objects.githubusercontent.com",
+	]);
+	if (!githubHosts.has(host)) return { allowed: true };
+	if (allowedRepos.length === 0) {
+		return { allowed: false, reason: "GitHub access denied: allowed_repos is empty" };
 	}
 
-	if (host === "api.github.com") {
-		if (segments[0]?.toLowerCase() === "graphql") {
-			return {
-				allowed: false,
-				reason:
-					"GitHub GraphQL (/graphql) is blocked while allowed_repos is set because GraphQL queries can target arbitrary repos via inline arguments. Use git HTTPS / REST API (/repos/<owner>/<repo>/...) or a fine-grained repository-scoped PAT with allowed_repos = [].",
-			};
-		}
-		if (segments[0]?.toLowerCase() === "repos" && segments.length >= 3) {
-			const slug = `${segments[1]}/${segments[2].replace(/\.git$/i, "")}`;
-			if (!isGitHubRepoAllowed(slug, allowedRepos)) {
-				return {
-					allowed: false,
-					reason: `GitHub API repository "${slug}" is not in allowed_repos`,
-				};
-			}
-		}
-		return { allowed: true };
+	const deny = (reason: string) => ({ allowed: false, reason });
+	let segments: string[];
+	try {
+		segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+	} catch {
+		return deny("Invalid GitHub request path");
 	}
-
+	if (segments.some((part) => /[\\/\x00-\x1f\x7f%]/.test(part) || part === "." || part === "..")) {
+		return deny("Ambiguous GitHub request path");
+	}
+	let owner: string | undefined;
+	let repo: string | undefined;
+	if (host === "api.github.com" || host === "uploads.github.com") {
+		if (segments[0] === "graphql") {
+			return deny("GitHub GraphQL is blocked: use repository-scoped gh api REST calls");
+		}
+		if (segments[0] === "repos") [, owner, repo] = segments;
+	} else if (host !== "objects.githubusercontent.com") {
+		[owner, repo] = segments;
+	}
+	if (!owner || !repo) {
+		return deny("GitHub endpoint cannot be scoped to allowed_repos");
+	}
+	const slug = `${owner}/${repo.replace(/\.git$/i, "")}`;
+	if (!isGitHubRepoAllowed(slug, allowedRepos)) {
+		return deny(`GitHub repository "${slug}" is not in allowed_repos`);
+	}
 	return { allowed: true };
 }
 

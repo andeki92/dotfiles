@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
 	assertSafeWorkspaceDir,
 	buildGuestEnv,
@@ -96,6 +97,15 @@ user_name = "Local Dev"
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
+});
+
+test("tracked sandbox defaults parse and deny repositories without local overrides", () => {
+	const configPath = new URL("../../../../../.config/sandbox.toml", import.meta.url);
+	const cfg = loadSandboxConfig({}, fileURLToPath(configPath), `${fileURLToPath(configPath)}.missing`);
+	assert.equal(cfg.loadedFiles.length, 1);
+	const policy = loadEgressPolicy({}, cfg);
+	assert.deepEqual(policy.allowedGitHubRepos, []);
+	assert.equal(evaluateGitHubRepoAccess("https://github.com/example/public.git", policy.allowedGitHubRepos).allowed, false);
 });
 
 test("buildGuestEnv scrubs OCI, KUBECONFIG, cloud, SSH, host git tokens, and passes only placeholder GH_TOKEN", () => {
@@ -366,14 +376,62 @@ test("evaluateGitHubRepoAccess enforces allowed_repos on git/REST and blocks Gra
 	);
 	assert.equal(
 		evaluateGitHubRepoAccess("https://api.github.com/user", allowed).allowed,
-		true,
+		false,
 	);
 	// GraphQL MUST be blocked unconditionally whenever allowed_repos is configured
 	const gqlVerdict = evaluateGitHubRepoAccess("https://api.github.com/graphql", allowed);
 	assert.equal(gqlVerdict.allowed, false);
 	assert.match(gqlVerdict.reason ?? "", /GraphQL/i);
-	// Without allowed_repos (e.g. using a fine-grained repo-scoped PAT), GraphQL is permitted
-	assert.equal(evaluateGitHubRepoAccess("https://api.github.com/graphql", []).allowed, true);
+	// Empty allowlists deny everything, including GraphQL.
+	assert.equal(evaluateGitHubRepoAccess("https://api.github.com/graphql", []).allowed, false);
+});
+
+test("repository access defaults to deny, including public GitHub and alternate download hosts", () => {
+	assert.equal(isGitHubRepoAllowed("example/public", []), false);
+	for (const url of [
+		"https://github.com/example/public.git/info/refs?service=git-upload-pack",
+		"https://api.github.com/repos/example/public",
+		"https://api.github.com/user/repos",
+		"https://api.github.com/graphql",
+		"https://uploads.github.com/repos/example/public/releases/1/assets",
+		"https://raw.githubusercontent.com/example/public/main/README.md",
+		"https://codeload.github.com/example/public/tar.gz/main",
+		"https://objects.githubusercontent.com/opaque-object",
+	]) {
+		assert.equal(evaluateGitHubRepoAccess(url, []).allowed, false, url);
+	}
+	assert.equal(evaluateGitHubRepoAccess("https://registry.npmjs.org/package", []).allowed, true);
+	assert.equal(DEFAULT_ALLOWED_HOSTS.includes("gitlab.com"), false);
+});
+
+test("organization rules cover only scoped GitHub routes, with no discovery or encoding bypass", () => {
+	const allowed = ["example-org/*"];
+	for (const hostPath of [
+		"github.com/example-org/app.git/info/refs",
+		"api.github.com/repos/example-org/app/pulls",
+		"uploads.github.com/repos/example-org/app/releases/1/assets",
+		"raw.githubusercontent.com/example-org/app/main/README.md",
+		"codeload.github.com/example-org/app/tar.gz/main",
+	]) {
+		assert.equal(evaluateGitHubRepoAccess(`https://${hostPath}`, allowed).allowed, true, hostPath);
+		assert.equal(evaluateGitHubRepoAccess(`https://${hostPath.replaceAll("example-org", "other-org")}`, allowed).allowed, false, hostPath);
+	}
+	for (const hostPath of [
+		"api.github.com/user/repos", "api.github.com/orgs/other-org/repos",
+		"api.github.com/search/code?q=secret", "api.github.com/graphql",
+		"github.com/other-org", "github.com/", "objects.githubusercontent.com/opaque",
+		"api.github.com/repos/example-org/app%2f..%2f..%2fother-org/private",
+		"github.com/example-org/app%252f..", "github.com/example-org/%zz",
+	]) {
+		assert.equal(evaluateGitHubRepoAccess(`https://${hostPath}`, allowed).allowed, false, hostPath);
+	}
+});
+
+test("empty environment override revokes repository grants from local configuration", () => {
+	const config = { vm: {}, network: { extraAllowedHosts: [] }, github: { allowedRepos: ["example-org/*"] }, git: {}, loadedFiles: [] };
+	const policy = loadEgressPolicy({ PI_SANDBOX_GH_ALLOWED_REPOS: "" }, config);
+	assert.deepEqual(policy.allowedGitHubRepos, []);
+	assert.equal(evaluateGitHubRepoAccess("https://github.com/example-org/app", policy.allowedGitHubRepos).allowed, false);
 });
 
 test("resolveBackendConfig fails closed when KVM device or runner is missing", () => {
