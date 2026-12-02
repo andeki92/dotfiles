@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# bootstrap.sh: set this machine up from the repo, or bring it up to date.
+# Safe to re-run. Needs git and Homebrew (https://brew.sh) and nothing else,
+# and runs with macOS's bash 3.2.
+#
+#   scripts/bootstrap.sh                          everything, for the chosen roles
+#   scripts/bootstrap.sh --roles "infra agents"   choose the roles first
+#   scripts/bootstrap.sh --roles all              (or none)
+#   scripts/bootstrap.sh --dry-run                print the steps, change nothing
+#
+# 1. work out the roles: --roles, the roles file, or every role (no file yet)
+# 2. stow the packages for this OS and these roles (--dry-run simulates it)
+# 3. write the roles and link their mise tools (scripts/roles.sh)
+# 4. brew bundle --global, then mise install
+# 5. scripts/installers.sh and scripts/post-stow.sh
+# 6. herdr's setup, then each chosen role's (agents: atuin, and Pi off macOS)
+
+set -euo pipefail
+
+DOTFILES_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPTS="$DOTFILES_ROOT/scripts"
+cd "$DOTFILES_ROOT" # .stowrc's --dir=./config is relative to the repo root
+
+dry=0
+roles=""
+while (( $# )); do
+  case "$1" in
+    -n | --dry-run) dry=1 ;;
+    --roles)
+      [[ $# -ge 2 ]] || { echo "--roles needs a list, such as \"infra agents\"" >&2; exit 2; }
+      roles="$2"
+      shift
+      ;;
+    -h | --help) sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+step() { printf '\n==> %s\n' "$*"; }
+run() {
+  printf '  $ %s\n' "$*"
+  if (( ! dry )); then "$@"; fi
+}
+warn() { printf '  ! %s\n' "$*" >&2; }
+
+case "$(uname -s)" in
+  Darwin) os=macos ;;
+  Linux)
+    if [[ -e /proc/sys/fs/binfmt_misc/WSLInterop || -n "${WSL_DISTRO_NAME:-}" ]] ||
+      grep -qi microsoft /proc/version 2>/dev/null; then
+      os=wsl
+    else
+      os=linux
+    fi
+    ;;
+  *) echo "unsupported OS: $(uname -s)" >&2; exit 1 ;;
+esac
+
+# --- 1. Which roles: --roles, else the roles file, else (a machine that never
+# chose) every role, so nothing it had goes missing. Nothing is written until
+# stow has succeeded.
+roles_file="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/roles"
+if [[ -z "$roles" && ! -f "$roles_file" ]]; then roles=all; fi
+case "$roles" in
+  "") chosen="$("$SCRIPTS/roles.sh" --chosen)"; roles_args=(--sync) ;;
+  all) chosen="$("$SCRIPTS/roles.sh" --available)"; roles_args=(--all) ;;
+  none) chosen=""; roles_args=(--none) ;;
+  *) chosen="$roles"; read -r -a roles_args <<< "$roles" ;;
+esac
+available=" $("$SCRIPTS/roles.sh" --available | tr '\n' ' ')"
+for r in $chosen; do
+  [[ "$available" == *" $r "* ]] || { echo "unknown role '$r' (roles:${available% })" >&2; exit 2; }
+done
+# shellcheck disable=SC2086 # unquoted on purpose: one line, words split
+chosen=" $(printf '%s ' $chosen)" # a space on each side of every role
+role_on() { [[ "$chosen" == *" $1 "* ]]; }
+
+# --- 2. Packages: every machine's, then this OS's, then the roles'.
+packages=(atuin brew claude git herdr mise starship yamllint zsh)
+if [[ "$os" == macos ]]; then packages+=(asimov ghostty karabiner rex rex-acp zed); fi
+if role_on agents && [[ "$os" != macos ]]; then packages+=(pi); fi
+
+step "Linking packages ($os, roles:${chosen% }): ${packages[*]}"
+# A tool's own directory exists before stow runs, so stow links the files in
+# it and never the directory itself, which would put every file the tool
+# writes there into this repo.
+own_dirs=("$HOME/.config/mise" "$HOME/.claude" "$HOME/.local/bin" "$HOME/.local/share")
+if [[ "$os" == macos ]]; then own_dirs+=("$HOME/.config/rex"); fi
+for d in "${own_dirs[@]}"; do
+  if [[ -L "$d" && "$(cd "$d" && pwd -P)" == "$DOTFILES_ROOT"/* ]]; then
+    echo "$d is a link into this repo (stow linked the directory), so what the tool" >&2
+    echo "writes there lands in the repo. Move anything untracked out of it, then:" >&2
+    echo "  stow -D <package> && mkdir -p $d && scripts/bootstrap.sh" >&2
+    exit 1
+  fi
+done
+run mkdir -p "${own_dirs[@]}" "$HOME/.config/mise/conf.d"
+if (( dry )); then
+  # Read-only, and the step most likely to stop a real run: a real file where
+  # a link should go is a conflict, and stow then changes nothing at all.
+  printf '  $ stow --simulate --restow %s\n' "${packages[*]}"
+  stow --simulate --restow "${packages[@]}"
+else
+  run stow --restow "${packages[@]}"
+fi
+
+# Links stow made for a package the repo has since dropped now point nowhere,
+# and stow -D can't find them any more.
+repo_name="${DOTFILES_ROOT##*/}"
+for l in "$HOME"/.* "$HOME"/.config/* "$HOME"/.config/*/* "$HOME"/.local/bin/*; do
+  if [[ -L "$l" && ! -e "$l" && "$(readlink "$l")" == *"$repo_name/config/"* ]]; then
+    run rm "$l"
+  fi
+done
+
+# --- 3. The roles: write the choice (when there is a new one) and link their
+# mise tools.
+step "Roles: ${chosen# }"
+run "$SCRIPTS/roles.sh" "${roles_args[@]}"
+
+# --- 4. Homebrew, then mise.
+brew_bin=""
+for b in "$(command -v brew 2>/dev/null || true)" /opt/homebrew/bin/brew /usr/local/bin/brew /home/linuxbrew/.linuxbrew/bin/brew; do
+  if [[ -n "$b" && -x "$b" ]]; then brew_bin="$b"; break; fi
+done
+if [[ -z "$brew_bin" ]]; then
+  warn "Homebrew not found: install it from https://brew.sh, then run this again."
+  exit 1
+fi
+step "Homebrew packages"
+run "$brew_bin" bundle --global
+eval "$("$brew_bin" shellenv)" # brew's bin on PATH for the steps below
+
+step "mise tools"
+if command -v mise >/dev/null 2>&1; then
+  run mise install
+  # The tools on PATH for the role setups below.
+  if (( ! dry )); then eval "$(mise env -s bash)"; fi
+else
+  warn "mise not found: the Brewfile installs it (skipped in a dry run)."
+fi
+
+# --- 5. CLI installers and the git platform config.
+step "CLI installers"
+run "$SCRIPTS/installers.sh" || warn "an installer failed: see above"
+
+step "Git platform config"
+run "$SCRIPTS/post-stow.sh"
+
+# --- 6. herdr, then each role's own setup.
+step "herdr"
+if command -v herdr >/dev/null 2>&1; then
+  run "$SCRIPTS/herdr-setup.sh"
+else
+  warn "herdr not found: skipped scripts/herdr-setup.sh"
+fi
+
+if role_on agents; then
+  step "Role agents"
+  run "$SCRIPTS/atuin-setup.sh" || warn "atuin-setup failed: see above"
+  if [[ "$os" != macos ]]; then run "$SCRIPTS/pi-bootstrap.sh"; fi
+fi
+
+step "Done. Start a new shell to pick it all up: exec zsh"

@@ -6,18 +6,29 @@ project that needs its own.
 
 ## Structure
 
-- `.config/mise/config.toml` — the global toolset and settings, stowed to
-  `~/.config/mise/config.toml`.
+- `.config/mise/config.toml` — the tools every machine gets, and the
+  settings, stowed to `~/.config/mise/config.toml`.
+- `.config/mise/roles/<role>.toml` — each role's tools. `scripts/roles.sh`
+  links the chosen ones into `~/.config/mise/conf.d/`, which mise always
+  loads (root README, "Roles").
 - `config/zsh/.config/zsh/eager/50-mise.zsh` — `mise activate zsh` runs eagerly
   so PATH is right before the first prompt; completion comes from Homebrew's
   `_mise` in site-functions.
 - `config/zsh/.config/zsh/lazy/70-updates.zsh` — `miseup` (`mise upgrade`) and
   the "updates available" nudge (every 3 days by default).
 - `.github/renovate.json` — Renovate's `mise` manager proposes version bumps
-  for the global config.
+  for the global config and the role files.
 
 ## Conventions
 
+- **Base or role.** A tool every machine needs goes in `config.toml`; one
+  only some machines need goes in its role's file. `mise use -g` writes to
+  `config.toml`, so edit a role file by hand. A new role is a new
+  `roles/<role>.toml` whose first line is `# <role>: what it adds`.
+- **Roles are `conf.d/` links, not mise environments.** `MISE_ENV` could
+  select them too, but environments are per-project in spirit, and a project
+  that picks its own could hide a machine's roles inside it. A `conf.d/`
+  fragment loads everywhere.
 - **Pin exact versions.** Renovate moves them; `latest` is the exception
   (node), not the rule.
 - **One-week release cooldown.** `minimum_release_age = "7d"` means a fuzzy

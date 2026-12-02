@@ -1,0 +1,9 @@
+# rust: the Rust toolchain, rust-analyzer and cargo-binstall
+[tools]
+# Lets `cargo:` tools install from their publishers' prebuilt binaries
+# instead of compiling (`cargo.binstall` is on by default but needs this on
+# PATH). mise turns binstall's cargo-quickinstall fallback off, so it never
+# reaches for a third-party rebuild.
+cargo-binstall = "1.27.0"
+"aqua:rust-lang/rust-analyzer" = "2026-11-09"
+rust = "1.100.0"

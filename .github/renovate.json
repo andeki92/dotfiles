@@ -34,5 +34,8 @@
       "automerge": false
     }
   ],
-  "mise": { "enabled": true }
+  "mise": {
+    "enabled": true,
+    "managerFilePatterns": ["**/.config/mise/roles/*.toml"]
+  }
 }

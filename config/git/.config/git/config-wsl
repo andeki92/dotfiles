@@ -1,6 +1,9 @@
 # WSL-specific Git configuration
-[credential]
-helper = /mnt/c/Users/anderski1/AppData/Local/Programs/Git/mingw64/bin/git-credential-manager.exe
+
+# Git for Windows' credential manager. Its path differs per machine, so
+# scripts/post-stow.sh finds it and writes this file.
+[include]
+path = ~/.config/git/local/credential.gitconfig
 
 [include]
 path = ~/.config/git/local/work.gitconfig

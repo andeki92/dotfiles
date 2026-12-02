@@ -1,0 +1,4 @@
+# jvm: Java (LTS) and Gradle
+[tools]
+gradle = "9.9.1"
+java = "25" # Locked on LTS

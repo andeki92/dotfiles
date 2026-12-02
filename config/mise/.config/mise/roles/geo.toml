@@ -1,0 +1,3 @@
+# geo: GDAL, for PostGIS work
+# No mise tools: GDAL comes from Homebrew (the Brewfile).
+[tools]

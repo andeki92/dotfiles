@@ -20,15 +20,15 @@ stow herdr claude
 ./scripts/herdr-setup.sh
 ```
 
-The script installs herdr's Claude integration and links the plugin. Run it
-again after a herdr upgrade: herdr's docs ask for an integration reinstall.
+The script links the plugin. herdr's Claude integration is already tracked
+here (see below), so the script leaves it alone.
 
 ## Who does what
 
 | Concern | Who | How |
 |---|---|---|
 | Working / idle / blocked | herdr | screen detection (`HERDR_AGENT=claude`) |
-| Resume after server restart | herdr | `hooks/herdr-agent-state.sh`, herdr-managed |
+| Resume after server restart | herdr | `hooks/herdr-agent-state.sh`, written by herdr, tracked here |
 | What the session is doing | Claude | its terminal title, shown via `terminal_title_stripped` |
 | Worktree ↔ workspace | us | `hooks/herdr-worktree.sh` |
 | PR / MR and CI | us | `pr-status` plugin, `$pr` token |
@@ -37,9 +37,12 @@ herdr cannot see a worktree Claude Code creates on its own, so
 `herdr-worktree.sh` opens it as a workspace under the repo and moves the
 Claude pane there on `EnterWorktree`, and back on `ExitWorktree`.
 
-`herdr-agent-state.sh` and its `settings.json` entry are written by
-`herdr integration install claude`; don't edit them. The entry keeps herdr's
-absolute path, because a reinstall adds a duplicate for any other form.
+`herdr-agent-state.sh` is written by `herdr integration install claude`;
+don't edit it. Its `settings.json` entry uses `$HOME`, so it works on every
+machine. The installer writes the machine's absolute path instead, and adds a
+second entry when it finds the `$HOME` one, so `scripts/herdr-setup.sh` doesn't
+run it. After a herdr upgrade that changes the hook, run the installer by hand,
+keep the script change, and drop the entry it added to `settings.json`.
 
 Gitignored files a worktree needs (`.env`, ...) are each repo's own
 `.worktreeinclude`, which Claude Code copies from when it creates a worktree.

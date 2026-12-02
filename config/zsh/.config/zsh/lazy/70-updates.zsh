@@ -26,10 +26,20 @@ update_mise() {
   echo "mise update completed on $(date)"
 }
 
+# Update 1st (0th's workflow CLI) when this machine has it. It replaces itself
+# in cargo's bin folder and, on macOS, asks the Keychain to trust the new
+# build, which needs this terminal. The newer release is named at each
+# Claude session's start.
+update_1st() {
+  (( $+commands[1st] )) || return 0
+  1st self update
+}
+
 # Update everything
 update_all() {
   update_brew
   update_mise
+  update_1st
   echo "All updates completed!"
 }
 

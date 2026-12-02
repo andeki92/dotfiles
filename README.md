@@ -1,105 +1,103 @@
 # Dotfiles
 
-My personal dotfiles, managed with GNU Stow.
+One repo for macOS and WSL2, ready for plain Linux. GNU Stow links each
+`config/<package>/` into `$HOME`, Homebrew and mise install the tools, and each
+machine's **roles** decide which optional tools it gets, so a machine carries
+only what it uses.
 
-## Structure
+## A new machine
 
-The repository follows a modular structure to allow for easy management of different tools and environments:
+1. Install git and [Homebrew](https://brew.sh).
+2. Clone, choose roles, and bootstrap:
+
+   ```bash
+   git clone --recurse-submodules https://github.com/andeki92/dotfiles.git ~/.dotfiles
+   cd ~/.dotfiles
+   scripts/bootstrap.sh --roles "infra agents" --dry-run   # see what it would do
+   scripts/bootstrap.sh --roles "infra agents"
+   exec zsh
+   ```
+
+`scripts/bootstrap.sh` is safe to re-run, and re-running it (without `--roles`)
+is how an existing machine picks up changes to the package lists.
+
+## Roles
+
+Every machine gets the base set: zsh, git, the search, lint and TUI tools,
+node, python, uv, starship, atuin, herdr and Claude Code. A role adds to it:
+
+| Role | Adds |
+|------|------|
+| `infra` | kubectl, kubectx/kubens, helm, talosctl, cilium, sops, age, OpenTofu |
+| `jvm` | Java (LTS), Gradle |
+| `rust` | Rust, rust-analyzer, cargo-binstall |
+| `go` | Go |
+| `agents` | the ant CLI on macOS; Pi in its Gondolin sandbox on Linux and WSL |
+| `geo` | GDAL |
+
+```bash
+scripts/roles.sh               # the roles, this machine's starred
+scripts/roles.sh infra jvm     # choose exactly these; then scripts/bootstrap.sh
+scripts/roles.sh --all         # or --none
+```
+
+The choice is one file per machine, `~/.config/dotfiles/roles`, never
+committed. The Brewfile reads it, and mise reads the role files
+`scripts/roles.sh` links into `~/.config/mise/conf.d/`. On a machine without
+the file, `scripts/bootstrap.sh` chooses every role, so after a pull that
+adds roles, running it once gives back everything the machine had. Dropping a role doesn't uninstall anything; `brew bundle
+cleanup --global --force` and `mise prune` do.
+
+A role is `config/mise/.config/mise/roles/<role>.toml` (its mise tools; the
+first line describes it) plus an `if role?("<role>")` block in the Brewfile.
+
+## Which packages a machine links
+
+| Machines | Packages |
+|----------|----------|
+| every machine | atuin brew claude git herdr mise starship yamllint zsh |
+| macOS | asimov ghostty karabiner rex rex-acp zed |
+| role `agents`, off macOS | pi |
+
+`scripts/bootstrap.sh` stows exactly these. To restow one package by hand:
+`stow -R <package>` from the repo root. Never `stow -R .`, which links every
+tool straight into `~/`, nor `stow -R $(ls config)`, which links other
+platforms' packages too.
+
+## Portability rules
+
+- **No machine's paths in a tracked file.** Use `$HOME` or `~`. Whatever really
+  differs per machine is found at setup and written to a machine-local file:
+  `scripts/post-stow.sh` writes WSL's Git Credential Manager path to
+  `~/.config/git/local/credential.gitconfig`, for example.
+- **Machine-local files stay out of git:** `~/.config/dotfiles/roles`,
+  `~/.config/git/local/`, `~/.config/rex/projects.lua`, `~/.shrc.d/` on WSL.
+- **A tool's own directory exists before its package is stowed**, so stow
+  links the files in it, not the directory. Otherwise everything the tool
+  writes there lands in this repo. `scripts/bootstrap.sh` creates them.
+- **Homebrew only gets what it keeps current** (config/brew/README.md).
+
+## Layout
 
 ```text
-.dotfiles/               # Root directory
-├── .stowrc              # Stow configuration 
-├── scripts/             # Helper scripts
-└── config/              # All configuration files
-    ├── zsh/             # Zsh configuration
-    │   ├── .config/     # Goes to ~/.config
-    │   │   └── zsh/     # Goes to ~/.config/zsh
-    │   └── .zshrc       # Goes to ~/.zshrc
-    └── git/             # Git configuration
-        └── .config/     # Goes to ~/.config
-            └── git/     # Goes to ~/.config/git
+.dotfiles/
+├── config/<package>/     # stowed into $HOME (.stowrc)
+├── scripts/
+│   ├── bootstrap.sh      # the one entrypoint
+│   ├── roles.sh          # this machine's roles
+│   ├── post-stow.sh      # platform git config and identities
+│   ├── installers.sh     # CLIs with their own installers (Claude Code, hf)
+│   └── *-setup.sh, pi-*  # per-role setup, run by bootstrap.sh
+├── CONTEXT.md            # vocabulary for people and agents
+└── docs/
 ```
 
-## Aliases
+Each package's README covers its tool: [zsh](config/zsh/README.md) (load
+order, keys, aliases), [git](config/git/README.md), [mise](config/mise/README.md),
+[brew](config/brew/README.md), [claude](config/claude/README.md),
+[herdr](config/herdr/README.md), [pi](config/pi/README.md).
 
-This repository includes various aliases to improve productivity across different tools.
+## Shell startup
 
-### Kubernetes Aliases
-
-| Alias | Command            | Description               |
-|-------|--------------------|---------------------------|
-| `k`   | `kubectl`          | Main kubectl shorthand    |
-| `kg`  | `kubectl get`      | Get resources             |
-| `kgp` | `kubectl get pods` | Get pods                  |
-| `kd`  | `kubectl describe` | Describe resources        |
-| `kl`  | `kubectl logs`     | View logs                 |
-| `kaf` | `kubectl apply -f` | Apply a YAML file         |
-| `kx`  | `kubectx`          | Switch between clusters   |
-| `kn`  | `kubens`           | Switch between namespaces |
-
-#### Helper Functions
-
-- `kns <namespace>`: Switch to namespace with feedback
-- `klp <pattern>`: Follow logs of pod matching pattern
-- `kep <pattern> [command]`: Execute command in pod matching pattern
-
-### Git Aliases
-
-| Alias | Command      | Description        |
-|-------|--------------|--------------------|
-| `g`   | `git`        | Main git shorthand |
-| `ga`  | `git add`    | Stage changes      |
-| `gc`  | `git commit` | Commit changes     |
-| `gp`  | `git push`   | Push changes       |
-| `gl`  | `git pull`   | Pull changes       |
-| `gs`  | `git status` | Check status       |
-
-### Directory Navigation
-
-| Alias | Command    | Description                 |
-|-------|------------|-----------------------------|
-| `..`  | `cd ..`    | Move up one directory       |
-| `...` | `cd ../..` | Move up two directories     |
-| `l`   | `ls -lah`  | List all files with details |
-| `ll`  | `ls -lh`   | List files with details     |
-
-## Performance Monitoring
-
-This repository includes a script to measure zsh startup time locally. Run it every now and again, or before and
-after a zsh change you suspect is slow.
-
-### Running Benchmarks
-
-To measure zsh startup time:
-
-```bash
-# Run a benchmark
-./scripts/benchmark.sh
-
-# Save benchmark results to docs/benchmarks.md
-./scripts/benchmark.sh --save
-```
-
-## Usage
-
-```bash
-# Clone the repository
-git clone https://github.com/username/dotfiles.git ~/.dotfiles
-
-# Navigate to the repository
-cd ~/.dotfiles
-
-# Create the config dir if it doesn't already exist
-mkdir -p ~/.config
-
-# Stow specific applications
-stow brew git starship zsh mise 
-
-# Link platform-specific git config (one-time per machine)
-./scripts/post-stow.sh
-
-# Update after changes (never bare `stow -R .` — it symlinks every tool
-# directly into ~/ instead of ~/.config/<tool>, since --dir=./config makes
-# package "." resolve to the whole config/ tree)
-stow -R $(ls config)
-```
+`./scripts/benchmark.sh` times `zsh -i -c exit`; `--save` records the result in
+[docs/benchmarks.md](docs/benchmarks.md).

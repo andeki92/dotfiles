@@ -7,8 +7,9 @@
 # Show what would be installed/upgraded without actually doing it
 alias brewdry="brew upgrade --dry-run"
 
-# Dump current packages to Brewfile (global location)
-alias brewdump="brew bundle dump --global --force"
+# Print installed packages as a Brewfile, to compare with the real one. It
+# isn't written over it: the dump drops the Brewfile's OS and role conditions.
+alias brewdump="brew bundle dump --file=-"
 
 # Install everything from Brewfile (global location)
 alias brewinstall="brewup && brew bundle --global"
