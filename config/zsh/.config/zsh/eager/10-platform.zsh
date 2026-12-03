@@ -40,8 +40,9 @@ elif is_linux; then
   if is_wsl; then
     # WSL-specific minimal settings (Homebrew's PATH: eager/30-brew.zsh)
 
-    # Load shrc directory shell files
-    for file in $HOME/.shrc.d/*; do
+    # Load shrc directory shell files. (N): an empty or missing ~/.shrc.d
+    # matches nothing, instead of zsh's "no matches found" error.
+    for file in $HOME/.shrc.d/*(N); do
       if [[ -r "$file" ]] && [[ "$file" =~ \.(sh|zsh)$ ]]; then
         source "$file"
       fi
