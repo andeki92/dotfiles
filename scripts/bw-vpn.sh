@@ -95,10 +95,13 @@ ovpn_win="$win_profile_dir\\$VPN_PROFILE\\$VPN_PROFILE.ovpn"
 # interface (127.0.0.1 on Windows). Credentials go WSL -> powershell stdin -> socket;
 # they are never written to disk or put on a command line.
 echo "Starting openvpn.exe elevated (accept the UAC prompt)…"
+# -WindowStyle is ignored together with -Verb RunAs on openvpn.exe itself, so elevate a
+# hidden PowerShell that runs openvpn.exe: the child inherits the hidden console.
+ps_openvpn="& '$OPENVPN_EXE' --config '$ovpn_win' --auth-nocache --management 127.0.0.1 $BW_VPN_MGMT_PORT --management-query-passwords"
+enc_openvpn="$(printf '%s' "$ps_openvpn" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)"
 powershell.exe -NoProfile -Command "
-  Start-Process -FilePath '$OPENVPN_EXE' -Verb RunAs -WindowStyle Hidden -ArgumentList @(
-    '--config','$ovpn_win','--auth-nocache',
-    '--management','127.0.0.1','$BW_VPN_MGMT_PORT','--management-query-passwords')"
+  Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList @(
+    '-NoProfile','-WindowStyle','Hidden','-EncodedCommand','$enc_openvpn')"
 
 read -r -d '' ps_client <<'PS' || true
 $ErrorActionPreference = 'Stop'
