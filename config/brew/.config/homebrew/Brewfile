@@ -21,6 +21,7 @@ end
 
 # --- Every machine
 brew "bash"                # Modern GNU bash (macOS ships 3.2)
+brew "bitwarden-cli"       # Bitwarden CLI (`bw`); scripts/bw-vpn.sh
 brew "coreutils"           # GNU core utilities
 brew "curl"                # URL transfer tool
 brew "git" if OS.mac?      # Version control (Linux uses the distro's)
