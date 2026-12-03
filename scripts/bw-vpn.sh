@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test: sign in to OpenVPN on Windows using credentials from Bitwarden CLI (in WSL).
+# Sign in to OpenVPN on Windows using credentials from Bitwarden CLI (in WSL).
 #
 # Run in WSL. Needs: bw, jq, powershell.exe, OpenVPN GUI install.
 # Nothing machine-specific lives in this script. Settings come from env vars or from the
