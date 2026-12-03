@@ -7,7 +7,9 @@ only what it uses.
 
 ## A new machine
 
-1. Install git and [Homebrew](https://brew.sh).
+1. Have git and curl. On macOS, `xcode-select --install` gives you git. On
+   Ubuntu/WSL, `sudo apt install build-essential procps curl file git` also
+   covers what Homebrew needs to build.
 2. Clone, choose roles, and bootstrap:
 
    ```bash
@@ -15,8 +17,18 @@ only what it uses.
    cd ~/.dotfiles
    scripts/bootstrap.sh --roles "infra agents" --dry-run   # see what it would do
    scripts/bootstrap.sh --roles "infra agents"
-   exec zsh
    ```
+
+3. Start zsh with the command the last step prints. On Linux that is the full
+   path to Homebrew's zsh, because the shell you ran bootstrap from doesn't
+   have Homebrew on its PATH yet. If your login shell isn't zsh, the last step
+   also prints the `chsh` lines that make zsh the default.
+
+Bootstrap installs things in the order they depend on each other: Homebrew
+(the official installer, if brew is missing), then stow from Homebrew, then
+it stows the packages, which places the Brewfile, and then `brew bundle`
+installs zsh and the rest. You don't need zsh, stow or Homebrew installed
+first.
 
 `scripts/bootstrap.sh` is safe to re-run, and re-running it (without `--roles`)
 is how an existing machine picks up changes to the package lists.

@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # bootstrap.sh: set this machine up from the repo, or bring it up to date.
-# Safe to re-run. Needs git and Homebrew (https://brew.sh) and nothing else,
-# and runs with macOS's bash 3.2.
+# Safe to re-run. Needs git and curl and nothing else (it installs Homebrew,
+# then stow, itself), and runs with macOS's bash 3.2.
 #
 #   scripts/bootstrap.sh                          everything, for the chosen roles
 #   scripts/bootstrap.sh --roles "infra agents"   choose the roles first
 #   scripts/bootstrap.sh --roles all              (or none)
 #   scripts/bootstrap.sh --dry-run                print the steps, change nothing
 #
+# 0. Homebrew (installed if missing), then stow from it: step 2 needs stow,
+#    and `brew bundle` can't supply it, because the Brewfile it reads only
+#    reaches ~/.config/homebrew/ through stow
 # 1. work out the roles: --roles, the roles file, or every role (no file yet)
 # 2. stow the packages for this OS and these roles (--dry-run simulates it)
 # 3. write the roles and link their mise tools (scripts/roles.sh)
@@ -57,6 +60,44 @@ case "$(uname -s)" in
   *) echo "unsupported OS: $(uname -s)" >&2; exit 1 ;;
 esac
 
+# --- 0. Homebrew, then stow. Nothing else here needs anything beyond git,
+# curl and the base system; zsh comes later, from the Brewfile.
+find_brew() {
+  local b
+  for b in "$(command -v brew 2>/dev/null || true)" /opt/homebrew/bin/brew /usr/local/bin/brew \
+    /home/linuxbrew/.linuxbrew/bin/brew "$HOME/.linuxbrew/bin/brew"; do
+    if [[ -n "$b" && -x "$b" ]]; then echo "$b"; return 0; fi
+  done
+  return 1
+}
+brew_install_url=https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh
+
+step "Homebrew"
+brew_bin="$(find_brew || true)"
+if [[ -z "$brew_bin" ]]; then
+  # The official installer: it asks for sudo once, and on Linux it names any
+  # missing build prerequisites (build-essential procps curl file git).
+  printf '  $ /bin/bash -c "$(curl -fsSL %s)"\n' "$brew_install_url"
+  if (( ! dry )); then
+    /bin/bash -c "$(curl -fsSL "$brew_install_url")"
+    brew_bin="$(find_brew || true)"
+    [[ -n "$brew_bin" ]] || { echo "Homebrew's installer finished, but no brew was found" >&2; exit 1; }
+  fi
+fi
+if [[ -n "$brew_bin" ]]; then
+  eval "$("$brew_bin" shellenv)" # brew and what it installs on PATH for every step below
+  echo "  using $brew_bin"
+fi
+
+step "stow"
+if command -v stow >/dev/null 2>&1; then
+  echo "  using $(command -v stow)"
+elif [[ -n "$brew_bin" ]]; then
+  run "$brew_bin" install stow
+else
+  printf '  $ brew install stow\n' # a dry run without Homebrew yet
+fi
+
 # --- 1. Which roles: --roles, else the roles file, else (a machine that never
 # chose) every role, so nothing it had goes missing. Nothing is written until
 # stow has succeeded.
@@ -100,7 +141,11 @@ if (( dry )); then
   # Read-only, and the step most likely to stop a real run: a real file where
   # a link should go is a conflict, and stow then changes nothing at all.
   printf '  $ stow --simulate --restow %s\n' "${packages[*]}"
-  stow --simulate --restow "${packages[@]}"
+  if command -v stow >/dev/null 2>&1; then
+    stow --simulate --restow "${packages[@]}"
+  else
+    warn "stow isn't installed yet, so the dry run can't check for conflicts"
+  fi
 else
   run stow --restow "${packages[@]}"
 fi
@@ -119,18 +164,9 @@ done
 step "Roles: ${chosen# }"
 run "$SCRIPTS/roles.sh" "${roles_args[@]}"
 
-# --- 4. Homebrew, then mise.
-brew_bin=""
-for b in "$(command -v brew 2>/dev/null || true)" /opt/homebrew/bin/brew /usr/local/bin/brew /home/linuxbrew/.linuxbrew/bin/brew; do
-  if [[ -n "$b" && -x "$b" ]]; then brew_bin="$b"; break; fi
-done
-if [[ -z "$brew_bin" ]]; then
-  warn "Homebrew not found: install it from https://brew.sh, then run this again."
-  exit 1
-fi
+# --- 4. Homebrew packages (zsh among them), then mise.
 step "Homebrew packages"
-run "$brew_bin" bundle --global
-eval "$("$brew_bin" shellenv)" # brew's bin on PATH for the steps below
+run "${brew_bin:-brew}" bundle --global
 
 step "mise tools"
 if command -v mise >/dev/null 2>&1; then
@@ -162,4 +198,14 @@ if role_on agents; then
   if [[ "$os" != macos ]]; then run "$SCRIPTS/pi-bootstrap.sh"; fi
 fi
 
-step "Done. Start a new shell to pick it all up: exec zsh"
+# The shell this ran from may not have Homebrew on its PATH (Linux, fresh
+# install), so name the zsh by its full path.
+zsh_bin="$(command -v zsh 2>/dev/null || echo zsh)"
+step "Done. Start a new shell to pick it all up: exec $zsh_bin"
+if [[ "${SHELL##*/}" != zsh && "$zsh_bin" == /* ]]; then
+  echo "  Your login shell is $SHELL. To make zsh the default:"
+  if ! grep -qx "$zsh_bin" /etc/shells 2>/dev/null; then
+    echo "    echo $zsh_bin | sudo tee -a /etc/shells"
+  fi
+  echo "    chsh -s $zsh_bin"
+fi
