@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test: sign in to OpenVPN on Windows using credentials from Bitwarden CLI (in WSL).
 #
-# Run in WSL (NOT inside the pi sandbox). Needs: bw, jq, powershell.exe, OpenVPN GUI install.
+# Run in WSL. Needs: bw, jq, powershell.exe, OpenVPN GUI install.
 # Nothing machine-specific lives in this script. Settings come from env vars or from the
 # local file ${BW_VPN_CONFIG:-~/.config/bw-vpn/config} (shell syntax, KEY=value; env wins), e.g.:
 #   BW_VPN_ITEM="my vpn login"
