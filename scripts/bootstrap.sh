@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # bootstrap.sh: set this machine up from the repo, or bring it up to date.
-# Safe to re-run. Needs git and curl and nothing else (it installs Homebrew,
-# then stow, itself), and runs with macOS's bash 3.2.
+# Safe to re-run. Needs git and curl and nothing else (it installs the build
+# tools on Ubuntu/WSL, then Homebrew, then stow, itself), and runs with
+# macOS's bash 3.2.
 #
 #   scripts/bootstrap.sh                          everything, for the chosen roles
 #   scripts/bootstrap.sh --roles "infra agents"   choose the roles first
 #   scripts/bootstrap.sh --roles all              (or none)
 #   scripts/bootstrap.sh --dry-run                print the steps, change nothing
 #
-# 0. Homebrew (installed if missing), then stow from it: step 2 needs stow,
+# 0. on Linux, the build tools from apt (sudo, only if one is missing); then
+#    Homebrew (installed if missing), then stow from it: step 2 needs stow,
 #    and `brew bundle` can't supply it, because the Brewfile it reads only
 #    reaches ~/.config/homebrew/ through stow
 # 1. work out the roles: --roles, the roles file, or every role (no file yet)
@@ -65,8 +67,37 @@ case "$(uname -s)" in
   *) echo "unsupported OS: $(uname -s)" >&2; exit 1 ;;
 esac
 
-# --- 0. Homebrew, then stow. Nothing else here needs anything beyond git,
-# curl and the base system; zsh comes later, from the Brewfile.
+# --- 0. The system's build tools (Linux), then Homebrew, then stow. zsh
+# comes later, from the Brewfile.
+#
+# On Linux, Homebrew needs a compiler, make and a few tools it doesn't install
+# itself, and native npm modules (node-pty, for Pi's extensions) are built with
+# them against the system's own libraries, so they come from the distro, not
+# the Brewfile. On macOS, Homebrew's installer installs the Xcode Command Line
+# Tools, which cover the same.
+if [[ "$os" != macos ]]; then
+  step "Build tools"
+  apt_pkgs=(build-essential procps curl file git)
+  if command -v apt-get >/dev/null 2>&1; then
+    missing=()
+    for p in "${apt_pkgs[@]}"; do
+      dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing+=("$p")
+    done
+    if (( ${#missing[@]} )); then
+      run sudo apt-get update
+      run sudo apt-get install -y "${missing[@]}"
+    else
+      echo "  all installed: ${apt_pkgs[*]}"
+    fi
+  elif command -v make >/dev/null 2>&1 && command -v cc >/dev/null 2>&1 && command -v c++ >/dev/null 2>&1; then
+    echo "  using $(command -v make), $(command -v cc), $(command -v c++)"
+  else
+    echo "Not an apt-based system: install make, a C and C++ compiler, procps, curl," >&2
+    echo "file and git with its package manager, then run this again." >&2
+    exit 1
+  fi
+fi
+
 find_brew() {
   local b
   for b in "$(command -v brew 2>/dev/null || true)" /opt/homebrew/bin/brew /usr/local/bin/brew \
