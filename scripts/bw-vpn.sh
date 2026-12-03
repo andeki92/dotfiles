@@ -39,6 +39,12 @@ BW_VPN_KEEP_LOGIN="${BW_VPN_KEEP_LOGIN:-0}"
 OPENVPN_EXE="${OPENVPN_EXE:-C:\\Program Files\\OpenVPN\\bin\\openvpn.exe}"
 mode="${1:-run}"
 
+# WSL may not have the Windows directories on PATH (appendWindowsPath=false, custom PATH).
+ps_dir="/mnt/c/Windows/System32/WindowsPowerShell/v1.0"
+if ! command -v powershell.exe >/dev/null && [[ -x "$ps_dir/powershell.exe" ]]; then
+  PATH="$PATH:$ps_dir"
+fi
+
 for c in bw jq powershell.exe wslpath; do
   command -v "$c" >/dev/null || { echo "missing: $c" >&2; exit 1; }
 done
