@@ -158,6 +158,12 @@ packages=(atuin brew claude git herdr mise starship yamllint zsh)
 if [[ "$os" == macos ]]; then packages+=(asimov ghostty karabiner rex rex-acp zed); fi
 if role_on agents && [[ "$os" != macos ]]; then packages+=(pi); fi
 
+# The submodules (zsh-defer) before stow, so their files are there to link.
+# A clone without --recurse-submodules leaves them empty, and every zsh then
+# runs without deferred loading (eager/15-defer.zsh).
+step "Git submodules"
+run git -C "$DOTFILES_ROOT" submodule update --init --recursive
+
 step "Linking packages ($os, roles:${chosen% }): ${packages[*]}"
 # A tool's own directory exists before stow runs, so stow links the files in
 # it and never the directory itself, which would put every file the tool
