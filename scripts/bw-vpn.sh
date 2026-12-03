@@ -96,12 +96,13 @@ ovpn_win="$win_profile_dir\\$VPN_PROFILE\\$VPN_PROFILE.ovpn"
 # they are never written to disk or put on a command line.
 echo "Starting openvpn.exe elevated (accept the UAC prompt)…"
 powershell.exe -NoProfile -Command "
-  Start-Process -FilePath '$OPENVPN_EXE' -Verb RunAs -ArgumentList @(
+  Start-Process -FilePath '$OPENVPN_EXE' -Verb RunAs -WindowStyle Hidden -ArgumentList @(
     '--config','$ovpn_win','--auth-nocache',
     '--management','127.0.0.1','$BW_VPN_MGMT_PORT','--management-query-passwords')"
 
 read -r -d '' ps_client <<'PS' || true
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $port = [int][Console]::In.ReadLine()
 $user = [Console]::In.ReadLine()
 $pass = [Console]::In.ReadLine()
