@@ -55,7 +55,7 @@ done
 unset BW_SESSION
 auth_wsl=""
 cleanup() {
-  [[ -z "$auth_wsl" ]] || rm -f "$auth_wsl"
+  [[ -z "$auth_wsl" ]] || rm -f "$auth_wsl" || true
   if [[ "$BW_VPN_KEEP_LOGIN" == 1 ]]; then
     bw lock >/dev/null 2>&1 || true
   else
