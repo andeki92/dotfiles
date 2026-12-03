@@ -10,6 +10,8 @@
 #
 #   BW_VPN_ITEM   Bitwarden item name or id holding the VPN login   (required)
 #   VPN_PROFILE   Profile name in %USERPROFILE%\OpenVPN\config, e.g. work (required, without .ovpn)
+#   BW_VPN_EMAIL  Bitwarden account email, saves typing at login (optional)
+#   BW_VPN_KEEP_LOGIN 1 = only `bw lock` on exit instead of `bw logout`, default 0
 #   BW_VPN_TOTP   1 = append `bw get totp` to the password (static OTP style), default 0
 #   OPENVPN_EXE   Windows openvpn.exe, default C:\Program Files\OpenVPN\bin\openvpn.exe
 #
@@ -24,7 +26,7 @@ config="${BW_VPN_CONFIG:-$HOME/.config/bw-vpn/config}"
 if [[ -f "$config" ]]; then
   # Load file values only for variables not already set in the environment.
   while IFS='=' read -r k v; do
-    [[ "$k" =~ ^(BW_VPN_ITEM|VPN_PROFILE|BW_VPN_TOTP|OPENVPN_EXE)$ ]] || continue
+    [[ "$k" =~ ^(BW_VPN_ITEM|VPN_PROFILE|BW_VPN_TOTP|BW_VPN_EMAIL|BW_VPN_KEEP_LOGIN|OPENVPN_EXE)$ ]] || continue
     v="${v%\"}"; v="${v#\"}"
     [[ -n "${!k:-}" ]] || export "$k=$v"
   done < "$config"
@@ -33,6 +35,7 @@ fi
 : "${BW_VPN_ITEM:?set BW_VPN_ITEM}"
 : "${VPN_PROFILE:?set VPN_PROFILE}"
 BW_VPN_TOTP="${BW_VPN_TOTP:-0}"
+BW_VPN_KEEP_LOGIN="${BW_VPN_KEEP_LOGIN:-0}"
 OPENVPN_EXE="${OPENVPN_EXE:-C:\\Program Files\\OpenVPN\\bin\\openvpn.exe}"
 mode="${1:-run}"
 
@@ -40,16 +43,25 @@ for c in bw jq powershell.exe wslpath; do
   command -v "$c" >/dev/null || { echo "missing: $c" >&2; exit 1; }
 done
 
-# --- unlock Bitwarden (prompts for the master password if needed) ---
-if [[ -z "${BW_SESSION:-}" ]]; then
-  status="$(bw status | jq -r .status)"
-  case "$status" in
-    unauthenticated) BW_SESSION="$(bw login --raw)" ;;
-    locked)          BW_SESSION="$(bw unlock --raw)" ;;
-    unlocked)        ;;
-  esac
-  export BW_SESSION
-fi
+# --- authenticate Bitwarden for this run only ---
+# An inherited BW_SESSION is ignored on purpose: the script asks for the master password
+# (plus two-step login if enabled) itself, and the key never outlives the script.
+unset BW_SESSION
+auth_wsl=""
+cleanup() {
+  [[ -z "$auth_wsl" ]] || rm -f "$auth_wsl"
+  if [[ "$BW_VPN_KEEP_LOGIN" == 1 ]]; then
+    bw lock >/dev/null 2>&1 || true
+  else
+    bw logout >/dev/null 2>&1 || true   # also wipes the local vault cache
+  fi
+}
+trap cleanup EXIT
+case "$(bw status | jq -r .status)" in
+  unauthenticated) BW_SESSION="$(bw login ${BW_VPN_EMAIL:+"$BW_VPN_EMAIL"} --raw)" ;;
+  *)               BW_SESSION="$(bw unlock --raw)" ;;
+esac
+export BW_SESSION
 
 user="$(bw get username "$BW_VPN_ITEM")"
 pass="$(bw get password "$BW_VPN_ITEM")"
@@ -71,8 +83,6 @@ ovpn_win="$win_profile_dir\\$VPN_PROFILE\\$VPN_PROFILE.ovpn"
 
 auth_win="$win_tmp\\vpn-auth-$$.txt"
 auth_wsl="$(wslpath -u "$auth_win")"
-cleanup() { rm -f "$auth_wsl"; }
-trap cleanup EXIT
 
 ( umask 077; printf '%s\n%s\n' "$user" "$pass" > "$auth_wsl" )
 unset user pass
