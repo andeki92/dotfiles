@@ -24,6 +24,11 @@ config/claude/.claude/skills/hf-cli
 config/claude/.claude/skills/.trash/
 config/claude/.claude/skills/synced/
 
+# mise: the role links scripts/roles.sh makes, and machine-local config. Only
+# here if stow ever folds ~/.config/mise into the repo.
+config/mise/.config/mise/conf.d/
+config/mise/.config/mise/config.local.toml
+
 # Homebrew's lock for trust.json (brew trust writes both under ~/.config/homebrew)
 config/brew/.config/homebrew/trust.json.lock
 

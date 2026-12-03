@@ -20,12 +20,13 @@ is_wsl() {
 # Ensure PATH elements are unique to prevent duplication during reload
 typeset -U path
 
-# Platform-specific settings (minimal).
+# Platform-specific settings (minimal). ~/.cargo/bin is on every PATH: 1st and
+# claude-statusline live there whether or not the rust role is.
 # Note: ~/.config/git/config-platform is set up once by scripts/post-stow.sh,
 # not on every shell startup.
 if is_macos; then
   # macOS-specific minimal settings
-  path=(/usr/local/bin /usr/bin /bin /usr/sbin /sbin $HOME/.local/bin $path)
+  path=(/usr/local/bin /usr/bin /bin /usr/sbin /sbin $HOME/.local/bin $HOME/.cargo/bin $path)
   # Your own git reaches gitlab.com through glab. This lives in the shell, not
   # git/config-macos, so the claude launchers (eager/47-ai.zsh) can
   # strip it and agent sessions find no gitlab.com credential.
@@ -34,17 +35,10 @@ if is_macos; then
   export GIT_CONFIG_VALUE_0='!glab auth git-credential'
 elif is_linux; then
   # Linux-specific minimal settings
-  path=(/usr/local/bin /usr/bin /bin /usr/local/sbin /usr/sbin /sbin $HOME/.local/bin $path)
+  path=(/usr/local/bin /usr/bin /bin /usr/local/sbin /usr/sbin /sbin $HOME/.local/bin $HOME/.cargo/bin $path)
 
   if is_wsl; then
-    # WSL-specific minimal settings
-    # Add Windows interop settings here if needed
-    path=(/home/linuxbrew/.linuxbrew $path)
-
-    # opencode (only if installed under $HOME)
-    if [[ -d "$HOME/.opencode/bin" ]]; then
-        path=("$HOME/.opencode/bin" $path)
-    fi
+    # WSL-specific minimal settings (Homebrew's PATH: eager/30-brew.zsh)
 
     # Load shrc directory shell files
     for file in $HOME/.shrc.d/*; do

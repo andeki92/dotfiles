@@ -1,0 +1,4 @@
+# agents: the ant CLI (macOS), and Pi in its Gondolin sandbox (Linux, WSL)
+# No mise tools: the role is Homebrew packages (the Brewfile) and setup
+# scripts (scripts/bootstrap.sh runs them).
+[tools]

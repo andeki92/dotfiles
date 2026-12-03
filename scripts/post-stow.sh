@@ -43,6 +43,35 @@ ln -sf "$target" "$PLATFORM_LINK"
 echo "Linked $PLATFORM_LINK -> $target"
 echo
 
+# --- WSL: Git for Windows' credential manager lives at a per-machine path (a
+# per-user or a system-wide install), so find it here and write it to a
+# machine-local file config-wsl includes, rather than commit one path.
+if [[ "$target" == */config-wsl ]]; then
+  cred_file="$LOCAL_DIR/credential.gitconfig"
+  gcm_candidates=("/mnt/c/Program Files/Git/mingw64/bin/git-credential-manager.exe")
+  if command -v cmd.exe >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1; then
+    local_app_data="$(cd /mnt/c 2>/dev/null && cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')" || true
+    if [[ -n "$local_app_data" && "$local_app_data" != *%* ]]; then
+      gcm_candidates+=("$(wslpath "$local_app_data")/Programs/Git/mingw64/bin/git-credential-manager.exe")
+    fi
+  fi
+  gcm=""
+  for c in "${gcm_candidates[@]}"; do
+    if [[ -x "$c" ]]; then gcm="$c"; break; fi
+  done
+  mkdir -p "$LOCAL_DIR"
+  if [[ -n "$gcm" ]]; then
+    printf '# Written by scripts/post-stow.sh for this machine.\n' > "$cred_file"
+    # A helper is run by the shell, so the space in "Program Files" is escaped.
+    git config -f "$cred_file" credential.helper "${gcm// /\\ }"
+    echo "Credential helper: $gcm"
+  else
+    printf '# Written by scripts/post-stow.sh: no Git Credential Manager found.\n# Install Git for Windows, then run scripts/post-stow.sh again.\n' > "$cred_file"
+    echo "⚠️  Git Credential Manager not found: install Git for Windows, then run this again." >&2
+  fi
+  echo
+fi
+
 # --- Discover ONLY conditional includeIf rules (gitdir-based) dynamically.
 # Unconditional include.path entries deliberately excluded from this list —
 # they're not "conditions", they just contribute to <default> below, which

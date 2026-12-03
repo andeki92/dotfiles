@@ -1,9 +1,9 @@
-# AI coding agents: Claude Code, Pi, and OpenCode launchers.
+# AI coding agents: Claude Code and Pi launchers.
 #
 # Defined with `function name { }`, not `name() { }`: an alias of the same
 # name (the old `alias c='clear'`, say) survives `rl` and would rewrite a
 # `c() { }` definition into `clear() { }`. The unalias clears one anyway.
-unalias c claude oc pi pi-unsafe 2>/dev/null
+unalias c claude pi pi-unsafe 2>/dev/null
 
 # claude — every session starts without your gitlab.com credential helper, the
 # GIT_CONFIG_* trio eager/10-platform.zsh exports, so agents reach gitlab.com
@@ -41,9 +41,6 @@ function c {
   local mode="CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=${CLAUDE_CODE_EXPERIMENTAL_CODE_MODE:-1}"
   "${_claude_strip[@]}" "$mode" DO_NOT_TRACK=0 "${profile[@]}" claude "${flags[@]}" "$@"
 }
-
-# opencode
-alias oc='opencode'
 
 # Pi coding agent — sandboxed in Gondolin by default, self-updates pinned to repo.
 # NO_ANON_PING=1 (alongside DO_NOT_TRACK=1) disables @plannotator/pi-extension's daily ping.

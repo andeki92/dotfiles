@@ -1,60 +1,73 @@
-# Brewfile for dotfiles setup
-# Based on the Brewfile Guidelines from our dotfiles philosophy
+# Brewfile: Homebrew packages for every machine, then per OS, then per role.
+# `brew bundle --global` reads it from ~/.config/homebrew/Brewfile.
+#
+# Roles: the machine's roles are listed in ~/.config/dotfiles/roles, which
+# scripts/roles.sh writes and mise reads as well. With no file, this Brewfile
+# installs every role; scripts/bootstrap.sh writes the file on its first run.
+#
+# Edit by hand. `brew bundle dump` writes a flat list without the OS and role
+# conditions, so brewdump prints one to compare against instead.
+#
+# Only what Homebrew keeps current belongs here; see config/brew/README.md.
 
-# Taps
-tap "anthropics/tap"            # Anthropic's ant CLI
+# brew drops XDG_CONFIG_HOME from the Brewfile's environment (it keeps HOME),
+# so this is ~/.config, the XDG_CONFIG_HOME config/zsh/.zshenv sets.
+roles_file = File.join(Dir.home, ".config", "dotfiles", "roles")
+@roles = (File.read(roles_file).lines.map { |line| line.sub(/#.*/, "") }.join(" ").split if File.exist?(roles_file))
 
-# Development Tools
-brew "coreutils"                # GNU core utilities
-brew "git" if OS.mac?           # Version control
-brew "git-lfs"                  # Git extension for versioning large files
-brew "mise"                     # Tool version manager (replacing asdf, nvm, etc)
-brew "stow"                     # Symlink farm manager for dotfiles
-brew "tree"                     # Display directory structure
+def role?(name)
+  @roles.nil? || @roles.include?(name)
+end
 
-# Shells and CLI Utilities
-brew "bash"              # Modern GNU bash (macOS ships an ancient 3.2)
-brew "curl"              # URL transfer tool
-brew "eza" if OS.mac?    # Modern ls replacement
-brew "mas" if OS.mac?    # Mac App Store CLI
-brew "wget"              # Internet file retriever
-brew "zsh"               # Improved shell
-brew "zsh-completions"   # Additional completions for zsh
+# --- Every machine
+brew "bash"                # Modern GNU bash (macOS ships 3.2)
+brew "coreutils"           # GNU core utilities
+brew "curl"                # URL transfer tool
+brew "git" if OS.mac?      # Version control (Linux uses the distro's)
+brew "git-lfs"             # Git extension for versioning large files
+brew "glab"                # GitLab CLI
+brew "herdr"               # Agent multiplexer; hosts every Claude session (config/herdr)
+brew "mise"                # Every other CLI tool and runtime (config/mise)
+brew "stow"                # Links config/<package> into $HOME
+brew "tree"                # Display directory structure
+brew "wget"                # Internet file retriever
+brew "zsh"                 # The shell
+brew "zsh-completions"     # Additional completions for zsh
 
-# Backup and Maintenance
-brew "asimov" if OS.mac? # Excludes build output and caches from Time Machine, daily
+# --- macOS
+if OS.mac?
+  brew "asimov"            # Keeps build output and caches out of Time Machine, daily
+  brew "eza"               # Modern ls replacement
+  brew "mas"               # Mac App Store CLI
 
-# Git-interaction
-brew "glab"              # Gitlab CLI
+  cask "font-jetbrains-mono-nerd-font"
+  cask "ghostty"           # Terminal emulator
+  cask "git-credential-manager"
+  cask "karabiner-elements" # Keyboard customizer
+  cask "macfuse"           # EXT support
+  cask "obsidian"          # Markdown note-taking app
+  cask "orbstack"          # Alternative to Docker Desktop
+  cask "zed"               # Editor
 
-# Agentic Work
-brew "herdr"             # Agent Multiplexer
-brew "qemu"              # VM backend for the Gondolin sandbox
-brew "e2fsprogs"         # mke2fs, for building Gondolin guest images
-brew "cpio"              # initramfs archive tool for Gondolin guest images
-brew "lz4"               # initramfs compression for Gondolin guest images
-cask "anthropics/tap/ant" # Claude API CLI; `ant auth login` writes the profiles `c --sr` uses
+  mas "Amphetamine", id: 937984704
+  mas "Bitwarden", id: 1352778147
+  mas "The Unarchiver", id: 425424353
+  mas "Xcode", id: 497799835
+end
 
-# Applications
-cask "ghostty"            # Terminal emulator
-cask "karabiner-elements" # Keyboard customizer
-cask "macfuse"            # EXT support
-cask "obsidian"           # Markdown note-taking app
-cask "orbstack"           # Alternative to Docker desktop
+# --- Roles (config/mise/.config/mise/roles/ has each role's mise tools)
+if role?("agents")
+  if OS.mac?
+    tap "anthropics/tap"
+    cask "anthropics/tap/ant" # Claude API CLI; `ant auth login` writes the profiles `c --sr` uses
+  end
+  if OS.linux?
+    # Pi's Gondolin sandbox (config/pi): VM backend and guest-image tools
+    brew "qemu"
+    brew "e2fsprogs"         # mke2fs
+    brew "cpio"              # initramfs archives
+    brew "lz4"               # initramfs compression
+  end
+end
 
-# Development Tools
-cask "intellij-idea"            # IDE for JVM languages
-cask "zed"		                # IDE
-cask "git-credential-manager"
-brew "gdal"                     # GeoSpatial Data Abstraction (for postGIS)
-
-# Fonts
-cask "font-jetbrains-mono-nerd-font"   # Developer font with programming ligatures and icons
-
-# Mac App Store applications
-mas "Amphetamine", id: 937984704
-mas "Bitwarden", id: 1352778147
-mas "Gemini 2", id: 1090488118
-mas "Steam Link", id: 1246969117
-mas "The Unarchiver", id: 425424353
-mas "Xcode", id: 497799835
+brew "gdal" if role?("geo") # GeoSpatial Data Abstraction (PostGIS)
