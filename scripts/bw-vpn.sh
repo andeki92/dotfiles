@@ -12,7 +12,8 @@
 #   VPN_PROFILE   Profile name in %USERPROFILE%\OpenVPN\config, e.g. work (required, without .ovpn)
 #   BW_VPN_EMAIL  Bitwarden account email, saves typing at login (optional)
 #   BW_VPN_KEEP_LOGIN 1 = only `bw lock` on exit instead of `bw logout`, default 0
-#   BW_VPN_TOTP   1 = append `bw get totp` to the password (static OTP style), default 0
+#   BW_VPN_TOTP   1 = append `bw get totp` to the password; static = profile uses `static-challenge`
+#                 (sends SCRV1:<b64 password>:<b64 otp>); default 0 (no OTP)
 #   OPENVPN_EXE   Windows openvpn.exe, default C:\Program Files\OpenVPN\bin\openvpn.exe
 #
 # Modes:  --check   only verify Bitwarden returns username/password (prints lengths, no secrets)
@@ -71,9 +72,13 @@ export BW_SESSION
 
 user="$(bw get username "$BW_VPN_ITEM")"
 pass="$(bw get password "$BW_VPN_ITEM")"
-if [[ "$BW_VPN_TOTP" == 1 ]]; then
-  pass="${pass}$(bw get totp "$BW_VPN_ITEM")"
-fi
+case "$BW_VPN_TOTP" in
+  1)      pass="${pass}$(bw get totp "$BW_VPN_ITEM")" ;;
+  static) # profile has `static-challenge`: openvpn expects SCRV1:<b64 password>:<b64 otp>
+          otp="$(bw get totp "$BW_VPN_ITEM")"
+          pass="SCRV1:$(printf %s "$pass" | base64 -w0):$(printf %s "$otp" | base64 -w0)"
+          unset otp ;;
+esac
 
 if [[ "$mode" == "--check" ]]; then
   echo "username: ${#user} chars, password(+otp): ${#pass} chars — Bitwarden OK"
