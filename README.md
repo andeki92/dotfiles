@@ -8,8 +8,8 @@ only what it uses.
 ## A new machine
 
 1. Have git and curl. On macOS, `xcode-select --install` gives you git. On
-   Ubuntu/WSL, `sudo apt install build-essential procps curl file git` also
-   covers what Homebrew needs to build.
+   Ubuntu/WSL, `sudo apt install git curl` is enough. Bootstrap installs the
+   rest of what Homebrew and native npm modules need to build.
 2. Clone, choose roles, and bootstrap:
 
    ```bash
@@ -24,8 +24,10 @@ only what it uses.
    have Homebrew on its PATH yet. If your login shell isn't zsh, the last step
    also prints the `chsh` lines that make zsh the default.
 
-Bootstrap installs things in the order they depend on each other: Homebrew
-(the official installer, if brew is missing), then stow from Homebrew, then
+Bootstrap installs things in the order they depend on each other. On
+Ubuntu/WSL, it first installs the build tools (`build-essential procps curl
+file git`) with apt; it asks for sudo only when one of them is missing. Then
+Homebrew (the official installer, if brew is missing), then stow from Homebrew, then
 it stows the packages, which places the Brewfile, and then `brew bundle`
 installs zsh and the rest. You don't need zsh, stow or Homebrew installed
 first.
