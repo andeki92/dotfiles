@@ -22,6 +22,11 @@ set -euo pipefail
 
 DOTFILES_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPTS="$DOTFILES_ROOT/scripts"
+# As config/zsh/.zshenv sets it, for a first run from a shell that hasn't read
+# it yet (bash on a fresh machine). `brew bundle --global` only looks in
+# ~/.config/homebrew/, where stow puts the Brewfile, when this is set;
+# otherwise it wants ~/.Brewfile and stops with "No Brewfile found".
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 cd "$DOTFILES_ROOT" # .stowrc's --dir=./config is relative to the repo root
 
 dry=0
