@@ -23,6 +23,27 @@ stow herdr claude
 The script links the plugin. herdr's Claude integration is already tracked
 here (see below), so the script leaves it alone.
 
+## Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+D` | Split vertically (side by side) |
+| `Ctrl+Shift+D` | Split horizontally (top / bottom) |
+| `Ctrl+N` | Create a new Space (workspace) |
+| `Ctrl+T` | Create a new tab |
+| `Ctrl+1` … `Ctrl+9` | Switch to tab 1–9 in the current Space |
+| `Ctrl+W` | Close the focused pane |
+| `Ctrl+R` | Reload herdr config |
+| `Ctrl+Left/Down/Up/Right` | Focus the pane in that direction |
+
+These work without the `Ctrl+A` prefix; the standard prefix bindings remain
+available too. `Ctrl+D` is intercepted instead of sending EOF to the pane.
+`Ctrl+W` and `Ctrl+Arrow` override pane applications’ word-deletion and
+word-navigation shortcuts. `Ctrl+R` overrides shell history search.
+Distinguishing `Ctrl+Shift+D` from `Ctrl+D` requires a terminal with extended
+keyboard support, such as Ghostty, and no conflicting outer-terminal shortcut.
+Reload with `Ctrl+R`, `Ctrl+A` then `Shift+R`, or `herdr server reload-config`.
+
 ## Who does what
 
 | Concern | Who | How |
