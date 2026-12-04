@@ -30,4 +30,16 @@ switch_ascii_input_source_in_prefix = false
 
 [keys]
 prefix = "ctrl+a"
-reload_config = "prefix+shift+r"
+reload_config = ["prefix+shift+r", "ctrl+r"]
+
+# Direct shortcuts, with the standard prefix bindings kept as alternatives.
+split_vertical = ["prefix+v", "ctrl+d"]
+split_horizontal = ["prefix+minus", "ctrl+shift+d"]
+new_workspace = ["prefix+shift+n", "ctrl+n"]
+new_tab = ["prefix+c", "ctrl+t"]
+switch_tab = ["prefix+1..9", "ctrl+1..9"]
+close_pane = ["prefix+x", "ctrl+w"]
+focus_pane_left = ["prefix+h", "ctrl+left"]
+focus_pane_down = ["prefix+j", "ctrl+down"]
+focus_pane_up = ["prefix+k", "ctrl+up"]
+focus_pane_right = ["prefix+l", "ctrl+right"]
