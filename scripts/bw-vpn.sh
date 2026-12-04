@@ -68,7 +68,8 @@ pid_wsl=""
 cleanup() {
   [[ -z "$pid_wsl" ]] || rm -f "$pid_wsl" || true
   [[ -z "$mgmt_pw_wsl" ]] || rm -f "$mgmt_pw_wsl" || true
-  [[ -z "$log_wsl" || "${rc:-1}" != 0 ]] || rm -f "$log_wsl" "$status_wsl" || true
+  # The log stays: a running openvpn.exe holds it open (Windows won't delete it).
+  [[ -z "$status_wsl" || "${rc:-1}" != 0 ]] || rm -f "$status_wsl" 2>/dev/null || true
   if [[ "$BW_VPN_KEEP_LOGIN" == 1 ]]; then
     bw lock >/dev/null 2>&1 || true
   else
@@ -115,6 +116,8 @@ mgmt_pw_win="$win_tmp\\bw-vpn-mgmt-$$.txt"
 mgmt_pw_wsl="$(wslpath -u "$mgmt_pw_win")"
 ( umask 077; printf '%s\n' "$mgmt_pw" > "$mgmt_pw_wsl" )
 # openvpn runs in a hidden console, so its output goes to a log we can show on failure.
+# Earlier runs' logs: delete them; one still open by a running openvpn is skipped.
+rm -f "$(wslpath -u "$win_tmp")"/bw-vpn-*.log "$(wslpath -u "$win_tmp")"/bw-vpn-*.status 2>/dev/null || true
 log_win="$win_tmp\\bw-vpn-$$.log"
 log_wsl="$(wslpath -u "$log_win")"
 : > "$log_wsl"
@@ -238,5 +241,6 @@ if [[ "$rc" != 0 ]]; then
   echo "Tip: rerun with BW_VPN_DEBUG=1 to keep the elevated window open." >&2
 fi
 
+[[ "$rc" != 0 ]] || echo "OpenVPN log: $log_win"
 echo "Stop with: powershell.exe -Command 'Stop-Process -Name openvpn'  (elevated)"
 exit "$rc"
