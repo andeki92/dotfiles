@@ -24,6 +24,24 @@ for l in "$HOME/.local/share/pi-team-package" "$HOME/.local/bin/pi-self-update" 
   if [[ -L "$l" && ! -e "$l" ]]; then rm "$l" && log "Removed stale link $l"; fi
 done
 
+# Overrides from the old layout lived untracked in this repo (config/pi/.config/)
+# and were stowed into ~/.config. pi-sandbox reads ~/.config/pi-sandbox/, and
+# its bootstrap won't move a symlink, so move the files themselves, then the link.
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+move_legacy() { # old-name new-name
+  local src="$DOTFILES_ROOT/config/pi/.config/$1" dest="$CONFIG_HOME/pi-sandbox/$2"
+  [[ -f "$src" && ! -L "$src" ]] || return 0
+  if [[ -e "$dest" ]]; then
+    log "WARN: $src and $dest both exist; pi-sandbox reads $dest. Remove the other one."
+    return 0
+  fi
+  mkdir -p "$CONFIG_HOME/pi-sandbox"
+  mv "$src" "$dest" && log "Moved $src -> $dest"
+  if [[ -L "$CONFIG_HOME/$1" && ! -e "$CONFIG_HOME/$1" ]]; then rm "$CONFIG_HOME/$1"; fi
+}
+move_legacy sandbox.local.toml sandbox.local.toml
+move_legacy sandbox-gh-token gh-token
+
 # 1. pi-sandbox at the pinned release
 if [[ ! -d "$PKG_DIR/.git" ]]; then
   log "Cloning pi-sandbox $PI_SANDBOX_REF..."

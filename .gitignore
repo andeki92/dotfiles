@@ -36,3 +36,6 @@ config/brew/.config/homebrew/trust.json.lock
 # Machine-local sandbox overrides and host-side GitHub token file (never commit)
 config/pi/.config/pi-sandbox/sandbox.local.toml
 config/pi/.config/pi-sandbox/gh-token
+# The same, where the old layout kept them (scripts/pi-setup.sh moves them out)
+config/pi/.config/sandbox.local.toml
+config/pi/.config/sandbox-gh-token

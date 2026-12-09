@@ -45,10 +45,26 @@ function c {
 # Pi coding agent, sandboxed by pi-sandbox (scripts/pi-setup.sh). Its launcher,
 # ~/.pi/agent/bin/pi, runs the sandbox preflight before every session and
 # refuses to start without the sandbox; `pi update` goes through pi-sandbox.
+# The launcher is called by path: Homebrew, mise and /usr/local/bin come
+# before ~/.local/bin on PATH, so another `pi` there would skip the preflight.
 # NO_ANON_PING=1 (alongside DO_NOT_TRACK=1) disables @plannotator/pi-extension's daily ping.
+
+# Shells from before pi-sandbox exported this, and `rl` (exec zsh) inherits it.
+# Pi prefers it over settings.json's selfUpdateCommand, and its target is gone.
+unset PI_SELF_UPDATE_COMMAND
+
+function _pi_launch {
+  local launcher="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/bin/pi"
+  if [[ ! -x "$launcher" ]]; then
+    print -u2 "pi: the sandboxed launcher $launcher is missing; run scripts/pi-setup.sh"
+    return 127
+  fi
+  NO_ANON_PING=1 DO_NOT_TRACK="${DO_NOT_TRACK:-1}" "$launcher" "$@"
+}
+
 function pi {
   # PI_SANDBOX_UNSAFE=0: a shell that inherited the escape hatch still gets the sandbox.
-  NO_ANON_PING=1 DO_NOT_TRACK="${DO_NOT_TRACK:-1}" PI_SANDBOX_UNSAFE=0 command pi "$@"
+  PI_SANDBOX_UNSAFE=0 _pi_launch "$@"
 }
 
 # Explicit escape hatch: Pi's tools run directly on the host, with no VM.
@@ -57,5 +73,5 @@ function pi-unsafe {
   print -u2 "WARNING: Starting Pi WITHOUT the sandbox (pi-unsafe)."
   print -u2 "Built-in tools have FULL host filesystem, credential, and network access."
   print -u2 "========================================================================"
-  NO_ANON_PING=1 DO_NOT_TRACK="${DO_NOT_TRACK:-1}" PI_SANDBOX_UNSAFE=1 command pi "$@"
+  PI_SANDBOX_UNSAFE=1 _pi_launch "$@"
 }
