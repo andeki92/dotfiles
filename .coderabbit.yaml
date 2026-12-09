@@ -1,0 +1,71 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit review settings. Pull requests from forks are always reviewed with
+# this file as it is on main, never with a fork's copy.
+
+language: en-US
+
+reviews:
+  profile: chill
+  high_level_summary: true
+  poem: false
+  in_progress_fortune: false
+  sequence_diagrams: false
+  suggested_reviewers: false   # one maintainer
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!**/package-lock.json"
+    - "!logs/**"
+    - "!worktrees/**"
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Personal dotfiles, linked into $HOME with GNU Stow: config/<tool>/ mirrors
+        $HOME (see CONTEXT.md for the vocabulary). Public repository.
+        - Never track secrets, tokens or machine-local state. When a file that held
+          one moves, check .gitignore still covers the old path and the new one.
+        - Stow links a whole directory when it doesn't exist yet ("folding"), and
+          then everything the tool writes there lands in this repo. A new package
+          directory under a tool's own config dir needs that dir created first
+          (scripts/bootstrap.sh own_dirs).
+        - Must work on macOS and Linux/WSL; flag anything that only works on one
+          without saying so.
+    - path: "{**/*.sh,**/*.zsh,config/zsh/.zsh*}"
+      instructions: |
+        - Scripts: bash with set -euo pipefail, quoted expansions; anything run
+          before Homebrew must also work with macOS's bash 3.2.
+        - zsh startup files (config/zsh/): keep eager/ fast; heavy work belongs in
+          lazy/ behind zsh-defer. Exported variables survive `exec zsh` reloads, so
+          removing an export may also need an unset.
+    - path: "scripts/pi-setup.sh"
+      instructions: |
+        Sets Pi up on top of andeki92/pi-sandbox, pinned by PI_SANDBOX_REF. Never
+        weaken the sandbox from here; policy lives in
+        config/pi/.config/pi-sandbox/sandbox.toml.
+    - path: "config/pi/.config/pi-sandbox/sandbox.toml"
+      instructions: |
+        The Pi sandbox policy for every machine. Flag anything that widens access:
+        allowed_repos (public repositories only here), [tools] allow/ask entries,
+        [host_commands] and their subcommands.
+    - path: "config/brew/**/Brewfile"
+      instructions: |
+        Role-gated with role?(...) and OS.mac?/OS.linux?; each entry gets a short
+        comment saying what it is for.
+
+chat:
+  # Answer when mentioned, not on every comment.
+  auto_reply: false
+
+knowledge_base:
+  # On a public repository owned by a personal account, anyone can chat with
+  # CodeRabbit, and chat creates Learnings that later apply to every review.
+  # Review rules live in this file instead, where changes are reviewed.
+  opt_out: true
+
+issue_enrichment:
+  # No automatic plans or analysis on issues anyone can open.
+  auto_enrich:
+    enabled: false
+  planning:
+    enabled: false
