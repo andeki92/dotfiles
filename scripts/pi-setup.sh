@@ -76,6 +76,16 @@ link() { # target link — only replaces a link, never a real file
   fi
 }
 link "$SETUP/AGENTS.md" "$AGENT_DIR/AGENTS.md"
+# Pi lists a provider whose apiKey is a command without running it, so the
+# local models are linked only where oMLX is set up, or /model would offer
+# models that fail on first use.
+if [[ -f "$HOME/.omlx/settings.json" ]]; then
+  link "$SETUP/models.json" "$AGENT_DIR/models.json"
+elif [[ "$(readlink "$AGENT_DIR/models.json" 2>/dev/null)" == "$SETUP/models.json" ]]; then
+  rm "$AGENT_DIR/models.json" && log "Removed the oMLX models link: oMLX is not set up"
+else
+  log "Skipped models.json: oMLX is not set up (~/.omlx/settings.json)"
+fi
 for p in "$SETUP"/prompts/*.md; do link "$p" "$AGENT_DIR/prompts/$(basename "$p")"; done
 
 # 4. herdr's agent-state hook

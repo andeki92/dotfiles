@@ -12,6 +12,7 @@ config/pi/
 └── setup/                            # not stowed; scripts/pi-setup.sh installs it
     ├── packages.json                 # extra Pi packages, pinned
     ├── AGENTS.md                     # ~/.pi/agent/AGENTS.md
+    ├── models.json                   # ~/.pi/agent/models.json: local models on oMLX
     └── prompts/                      # ~/.pi/agent/prompts/
 ```
 
@@ -23,7 +24,8 @@ config/pi/
    `~/.pi/agent/git/github.com/andeki92/pi-sandbox`, where Pi manages it.
 2. Runs `pi-sandbox bootstrap --packages setup/packages.json`. This installs
    the latest Pi, the sandbox, the launcher and the guest image.
-3. Turns codemode on and analytics off, and links `AGENTS.md` and the prompts.
+3. Turns codemode on and analytics off, and links `AGENTS.md`, `models.json`
+   and the prompts.
 4. Installs herdr's Pi integration.
 
 Then `pi-sandbox verify` checks the whole thing against a real VM.
@@ -32,6 +34,20 @@ To update pi-sandbox, bump `PI_SANDBOX_REF` and re-run `scripts/pi-setup.sh`.
 Its release tags can't be moved or deleted, so a ref always names the same
 code. Pi itself follows upstream: run `pi update` when it says a release is
 out.
+
+## Local models
+
+`setup/models.json` adds an `omlx` provider for models served by
+[oMLX](https://github.com/jundot/omlx) on `127.0.0.1:8000`. Pi reads the API
+key from `~/.omlx/settings.json` when it sends a request, so no key is stored
+here. Pi lists a provider whose key is a command without running it, so
+`scripts/pi-setup.sh` links the file only where that settings file exists;
+re-run it after installing oMLX. Pi itself runs on the host, so the sandbox's egress policy
+doesn't apply to model requests.
+
+The model is named for its role, `local-coder`, not for a checkpoint: oMLX
+serves whichever model has that alias (its per-model `model_alias` setting),
+so switching models is a change in oMLX, not here.
 
 ## Policy
 
