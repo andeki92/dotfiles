@@ -155,8 +155,11 @@ report_context() {
     printf "  %-22s -> (unresolved) %s\n" "$label" "$output"
   fi
 
-  [[ $created_repo -eq 1 ]] && rm -rf "$dir/.git"
-  [[ $created_dir -eq 1 ]] && rm -rf "$dir"
+  # if, not &&: a skipped cleanup (a dir that was already there) must not
+  # make this return 1, which set -e turns into an exit before the signing
+  # setup below; a failed rm still does.
+  if [[ $created_repo -eq 1 ]]; then rm -rf "$dir/.git"; fi
+  if [[ $created_dir -eq 1 ]]; then rm -rf "$dir"; fi
 }
 
 echo "Identity routing (as resolved by \`git config\`, target: $target):"
