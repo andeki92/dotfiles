@@ -40,8 +40,9 @@ out.
 `setup/models.json` adds an `omlx` provider for models served by
 [oMLX](https://github.com/jundot/omlx) on `127.0.0.1:8000`. Pi reads the API
 key from `~/.omlx/settings.json` when it sends a request, so no key is stored
-here; on a machine without oMLX the provider has no key and its models stay
-out of `/model`. Pi itself runs on the host, so the sandbox's egress policy
+here. Pi lists a provider whose key is a command without running it, so
+`scripts/pi-setup.sh` links the file only where that settings file exists;
+re-run it after installing oMLX. Pi itself runs on the host, so the sandbox's egress policy
 doesn't apply to model requests.
 
 The model is named for its role, `local-coder`, not for a checkpoint: oMLX
