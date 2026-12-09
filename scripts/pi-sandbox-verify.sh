@@ -414,12 +414,25 @@ else
   bad "usage.jsonl was not created at $USAGE_LOG"
 fi
 
-printf '\n=== 6. Verify pi-self-update refuses drift past repo pin ===\n'
-UPDATE_OUT="$(pi-self-update @earendil-works/pi-coding-agent 9.9.9 @earendil-works/pi-coding-agent@9.9.9 2>&1)"
-if grep -q 'Pi is pinned to' <<<"$UPDATE_OUT"; then
-  ok "pi-self-update keeps Pi pinned when upstream offers a newer version"
+printf '\n=== 6. Verify updates keep the sandboxed launcher ===\n'
+if grep -q 'preflight.mjs' "$AGENT_DIR/bin/pi" 2>/dev/null; then
+  ok "managed launcher ($AGENT_DIR/bin/pi) runs the sandbox preflight"
 else
-  bad "pi-self-update unexpected output: $UPDATE_OUT"
+  bad "managed launcher lacks the sandbox preflight (Pi's stock updater replaced it?): run pi-self-update --sync"
+fi
+if grep -q 'pi-self-update' "$AGENT_DIR/settings.json" 2>/dev/null; then
+  ok "settings.json routes pi update through pi-self-update"
+else
+  bad "settings.json selfUpdateCommand is not pi-self-update, so pi update would drop the sandbox preflight"
+fi
+set +e
+UPDATE_OUT="$(pi-self-update --version 'not-a-version' 2>&1)"
+UPDATE_RC=$?
+set -e
+if [[ $UPDATE_RC -ne 0 ]] && grep -q 'invalid Pi version' <<<"$UPDATE_OUT"; then
+  ok "pi-self-update rejects a malformed version"
+else
+  bad "pi-self-update accepted a malformed version (exit $UPDATE_RC): $UPDATE_OUT"
 fi
 
 printf '\n=== Summary: %d passed, %d failed ===\n' "$pass" "$fail"

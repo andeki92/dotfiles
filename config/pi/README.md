@@ -1,6 +1,6 @@
 # pi — Pi Coding Agent Baseline (Sandbox, Distribution, Usage Insights)
 
-Baseline setup for running the [Pi coding agent](https://docs.pi.dev) (pinned to `1.7.0`) inside a fail-closed [Gondolin](https://github.com/earendil-works/gondolin) Linux micro-VM with pinned extensions, `codemode` enabled by default, and metadata-only usage telemetry.
+Baseline setup for running the [Pi coding agent](https://docs.pi.dev) (tracking the latest release) inside a fail-closed [Gondolin](https://github.com/earendil-works/gondolin) Linux micro-VM with pinned extensions, `codemode` enabled by default, and metadata-only usage telemetry.
 
 > Files under `config/pi/` are stowed into `~/.config/sandbox.toml` and `~/.local/` (`~/.local/bin/` and `~/.local/share/pi-team-package/`). `~/.pi/agent/` is intentionally **not** stowed so Pi's credentials (`auth.json`), sessions, trust store (`trust.json`), and managed releases never land in `.dotfiles`.
 
@@ -15,13 +15,13 @@ config/pi/
 │   └── sandbox.toml                        # Default sandbox config (~/.config/sandbox.toml)
 └── .local/
     ├── bin/
-    │   ├── pi-self-update                  # Pinned self-update wrapper (PI_SELF_UPDATE_COMMAND / selfUpdateCommand)
+    │   ├── pi-self-update                  # Self-update wrapper: latest Pi + sandboxed launcher (PI_SELF_UPDATE_COMMAND / selfUpdateCommand)
     │   └── pi-usage-report                 # Summarises usage.jsonl metadata
     └── share/
         └── pi-team-package/                # Self-contained Pi package (liftable to its own git repo unchanged)
             ├── package.json
             ├── package-lock.json
-            ├── pi-pin.json                 # Single source of truth for Pi + third-party package versions
+            ├── pi-pin.json                 # Third-party package pins (Pi itself is not pinned)
             ├── CHANGELOG.md
             ├── extensions/
             │   ├── gondolin-sandbox/       # Fail-closed micro-VM tool router + sandbox.toml policy loader
@@ -76,7 +76,7 @@ stow -R pi zsh
 
 `scripts/pi-bootstrap.sh` is idempotent and:
 1. Stows `config/pi` (`~/.config/sandbox.toml`, `~/.local/bin/pi-self-update`, `~/.local/bin/pi-usage-report`, `~/.local/share/pi-team-package`).
-2. Installs pinned Pi `1.7.0` using Pi's official release lockfiles (`https://pi.dev/api/installer/releases/1.7.0/package{,-lock}.json`) into `~/.pi/agent/install/`.
+2. Installs the latest Pi (`https://pi.dev/api/latest-version`) using Pi's official release lockfiles (`https://pi.dev/api/installer/releases/<version>/package{,-lock}.json`) into `~/.pi/agent/install/`, and writes the sandboxed launcher `~/.pi/agent/bin/pi`.
 3. Installs the team package's runtime dependencies (`npm ci --ignore-scripts --include=optional`).
 4. Links `~/.pi/agent/AGENTS.md` and merges `~/.pi/agent/settings.json` (`defaultProjectTrust: "ask"`, `defaultTools: ["+codemode"]`, `codemode.mode: "on"`, `selfUpdateCommand`, pinned packages) without clobbering personal model/theme preferences.
 5. Writes `~/.pi/agent/extensions/subagent/config.json` with `forceTopLevelAsync: true` so `pi-subagents` never launches unsandboxed foreground children.
@@ -92,16 +92,18 @@ stow -R pi zsh
 
 ## Updating Pi & Packages
 
-Versions only move when `config/pi/.local/share/pi-team-package/pi-pin.json` (and `templates/settings.template.json`) changes:
+### Pi itself: follows upstream
+Pi is not pinned. When Pi says a release is available, run `pi update`. It routes through `pi-self-update` (via `PI_SELF_UPDATE_COMMAND` and `settings.json`'s `selfUpdateCommand`), which installs the offered release from its official lockfile and rewrites `~/.pi/agent/bin/pi`. `./scripts/pi-bootstrap.sh` does the same with the latest release.
 
-1. Edit `piVersion` or `thirdPartyPackages` in `pi-pin.json` (and review source code of any bumped third-party package first).
-2. Run:
-   ```bash
-   ./scripts/pi-bootstrap.sh
-   ```
-   Running `pi update` directly routes through `pi-self-update` (via `PI_SELF_UPDATE_COMMAND` and `settings.json`'s `selfUpdateCommand`), which refuses to jump ahead of `pi-pin.json` and only syncs to the pinned version.
+The wrapper is still needed: Pi's own updater writes a stock launcher that skips the sandbox preflight, so `selfUpdateCommand` must stay `pi-self-update` (`pi-sandbox-verify.sh` checks both). To roll back: `pi-self-update --version X.Y.Z`.
 
-### Verified Package Pin Syntax (Pi 1.7.0)
+### Third-party packages: pinned
+Package versions only move when `thirdPartyPackages` in `config/pi/.local/share/pi-team-package/pi-pin.json` (and `templates/settings.template.json`) changes, because these run on the host outside the sandbox:
+
+1. Review the source code of the new version, then edit `thirdPartyPackages` in `pi-pin.json`.
+2. Run `./scripts/pi-bootstrap.sh`.
+
+### Verified Package Pin Syntax
 - **npm**: `npm:pkg@1.2.3` or `npm:@scope/pkg@1.2.3` (exact versions stay pinned on `pi update --extensions`).
 - **git**: `git:github.com/<org>/<repo>@v1.2.3` or `@<commit-sha>` (tags and commits stay pinned).
 - **local**: `~/.local/share/pi-team-package` (loaded in-place; swap to the `git:...` URL once moved to its own repo).
@@ -233,7 +235,7 @@ Written locally as append-only JSONL (`0600`) to `${XDG_STATE_HOME:-~/.local/sta
   "durationMs": 252000,
   "sessionId": "uuid-or-ephemeral",
   "repoName": "payments-service",
-  "piVersion": "1.7.0",
+  "piVersion": "1.8.0",
   "teamPackageVersion": "0.1.0",
   "mode": "tui",
   "startReason": "startup",
@@ -291,6 +293,6 @@ pi-usage-report --json       # Machine-readable JSON
 - [ ] **Enforce subagent sandboxing**: Pin custom agent definitions in `pi-subagents` so no agent can set `extensions: []` and drop Gondolin; consider `runnerLaunchers` for OS-level containment of background subagents.
 - [ ] **Wire OTLP/HTTP collector**: Implement an async batched OTLP/HTTP exporter inside `exportUsageEvent()` in `extensions/usage-insights/schema.ts` pointing at the internal software-factory OpenTelemetry Collector (with opt-out/offline buffering and schema version validation).
 - [ ] **Enterprise Pi model routing & auth**: Configure corporate LLM proxy/gateway in `models.json` or an org provider extension (`pi.registerProvider`) so developers authenticate via SSO instead of personal API keys.
-- [ ] **Renovate / Dependabot pin workflow**: Automate PRs against `pi-pin.json` with a 7-day release-age cooldown and mandatory source review for third-party Pi extensions before bumping pins.
+- [ ] **Renovate / Dependabot pin workflow**: Automate PRs against `pi-pin.json` with a 7-day release-age cooldown and mandatory source review for third-party Pi extensions before bumping pins. (Pi itself tracks upstream through `pi update`; an org rollout may want a cooldown there too.)
 - [ ] **Workstation provisioning (WSL2 / macOS)**: Add `usermod -aG kvm` (and optional `qemu-utils`) to the org WSL2 image/setup script; on Apple Silicon Macs, Gondolin's `krun` backend works out of the box on Hypervisor.framework (see Install (macOS)); only `e2fsprogs` + `lz4` are needed to build the image.
 - [ ] **Audit `pi-unsafe` usage**: Alert/review `sandbox.escapeHatchUsed: true` trends in the software-factory dashboard to identify workflow gaps that force engineers out of the sandbox.

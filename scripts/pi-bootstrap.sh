@@ -45,9 +45,10 @@ TEAM_PKG_DIR="${PI_TEAM_PACKAGE_DIR:-$XDG_DATA/pi-team-package}"
 SELF_UPDATE_BIN="$BIN_DIR/pi-self-update"
 [[ -x "$SELF_UPDATE_BIN" ]] || SELF_UPDATE_BIN="$DOTFILES_ROOT/config/pi/.local/bin/pi-self-update"
 
-# 3. Install/sync pinned Pi version via official installer release lockfiles
-log "Syncing pinned Pi binary..."
-"$SELF_UPDATE_BIN" --sync --pin-file "$TEAM_PKG_DIR/pi-pin.json"
+# 3. Install the latest Pi via official installer release lockfiles (keeps the
+# current one when it is already the latest) and write the sandboxed launcher.
+log "Syncing Pi to the latest release..."
+"$SELF_UPDATE_BIN" --sync
 
 # 4. Install runtime dependencies for the local team package (Gondolin + optional krun runner)
 log "Installing team package dependencies (npm ci --ignore-scripts --include=optional)..."
