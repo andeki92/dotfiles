@@ -31,7 +31,7 @@ reviews:
           (scripts/bootstrap.sh own_dirs).
         - Must work on macOS and Linux/WSL; flag anything that only works on one
           without saying so.
-    - path: "**/*.{sh,zsh}"
+    - path: "{**/*.sh,**/*.zsh,config/zsh/.zsh*}"
       instructions: |
         - Scripts: bash with set -euo pipefail, quoted expansions; anything run
           before Homebrew must also work with macOS's bash 3.2.
