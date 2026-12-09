@@ -1,0 +1,40 @@
+# pi-sandbox policy for this machine set (~/.config/pi-sandbox/sandbox.toml).
+# Every key is documented in https://github.com/andeki92/pi-sandbox/blob/main/config/sandbox.toml
+#
+# Private repositories, host gh auth and anything machine-specific go in
+# ~/.config/pi-sandbox/sandbox.local.toml, which is never committed.
+
+[vm]
+image = "pi-sandbox:latest"
+
+[github]
+# Public repositories only; private ones belong in sandbox.local.toml.
+allowed_repos = ["andeki92/dotfiles", "andeki92/pi-sandbox"]
+
+[tools]
+# Host-side tools from the packages in config/pi/setup/packages.json.
+# Session and UI tools that touch neither the network nor the file system:
+allow = [
+  "todo",                 # rpiv-todo
+  "ask_user_question",    # rpiv-ask-user-question
+  "subagent",             # pi-subagents: children are background Pi processes that load pi-sandbox
+  "subagent_launch",
+  "subagents_enable",
+  "bg_wait",
+  "contact_supervisor",
+  "plannotator_*",        # plan review in the host browser
+]
+# Web access runs on the host, outside the egress allowlist: confirm each call.
+ask = [
+  "web_search",
+  "fetch_content",
+  "get_search_content",
+  "source_check",
+  "web_enable",
+]
+
+# 1st keeps its forge token in the macOS Keychain, so it runs on the host.
+# Not `self`, `auth`, `guard` or `clone` (that one prints a host path).
+[host_commands.1st]
+path = "~/.cargo/bin/1st"
+subcommands = ["run", "commit", "sync", "issue", "pr", "label"]

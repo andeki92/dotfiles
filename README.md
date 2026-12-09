@@ -46,7 +46,7 @@ node, python, uv, starship, atuin, herdr and Claude Code. A role adds to it:
 | `jvm` | Java (LTS), Gradle |
 | `rust` | Rust, rust-analyzer, cargo-binstall |
 | `go` | Go |
-| `agents` | the ant CLI on macOS; Pi in its Gondolin sandbox on Linux and WSL |
+| `agents` | the ant CLI on macOS; Pi in its [pi-sandbox](https://github.com/andeki92/pi-sandbox) micro-VM |
 | `geo` | GDAL |
 
 ```bash

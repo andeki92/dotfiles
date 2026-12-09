@@ -42,49 +42,36 @@ function c {
   "${_claude_strip[@]}" "$mode" DO_NOT_TRACK=0 "${profile[@]}" claude "${flags[@]}" "$@"
 }
 
-# Pi coding agent — sandboxed in Gondolin by default, self-updates pinned to repo.
+# Pi coding agent, sandboxed by pi-sandbox (scripts/pi-setup.sh). Its launcher,
+# ~/.pi/agent/bin/pi, runs the sandbox preflight before every session and
+# refuses to start without the sandbox; `pi update` goes through pi-sandbox.
+# The launcher is called by path: Homebrew, mise and /usr/local/bin come
+# before ~/.local/bin on PATH, so another `pi` there would skip the preflight.
 # NO_ANON_PING=1 (alongside DO_NOT_TRACK=1) disables @plannotator/pi-extension's daily ping.
-export PI_SELF_UPDATE_COMMAND="pi-self-update {packageName} {version} {installSpec}"
 
-_pi_preflight_sandbox() {
-  local xdg_data="${XDG_DATA_HOME:-$HOME/.local/share}"
-  local team_pkg="${PI_TEAM_PACKAGE_DIR:-$xdg_data/pi-team-package}"
-  local preflight="$team_pkg/extensions/gondolin-sandbox/preflight.mjs"
-  if [[ ! -r "$preflight" ]]; then
-    print -u2 "[pi-sandbox] FATAL: Mandatory sandbox preflight missing: $preflight"
-    print -u2 "[pi-sandbox] Refusing to start Pi with host tools. Run scripts/pi-bootstrap.sh or use: pi-unsafe"
-    return 2
+# Shells from before pi-sandbox exported this, and `rl` (exec zsh) inherits it.
+# Pi prefers it over settings.json's selfUpdateCommand, and its target is gone.
+unset PI_SELF_UPDATE_COMMAND
+
+function _pi_launch {
+  local launcher="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/bin/pi"
+  if [[ ! -x "$launcher" ]]; then
+    print -u2 "pi: the sandboxed launcher $launcher is missing; run scripts/pi-setup.sh"
+    return 127
   fi
-  node "$preflight" "$@" || return $?
-  return 0
+  NO_ANON_PING=1 DO_NOT_TRACK="${DO_NOT_TRACK:-1}" "$launcher" "$@"
 }
 
 function pi {
-  # Package/auth/metadata subcommands do not start a coding session or tools.
-  case "${1:-}" in
-    install|remove|uninstall|update|list|config|auth|mcp|-v|--version|-h|--help|--list-models)
-      NO_ANON_PING=1 DO_NOT_TRACK="${DO_NOT_TRACK:-1}" \
-        PI_SELF_UPDATE_COMMAND="pi-self-update {packageName} {version} {installSpec}" \
-        command pi "$@"
-      return $?
-      ;;
-  esac
-
-  _pi_preflight_sandbox "$@" || return $?
-  NO_ANON_PING=1 DO_NOT_TRACK="${DO_NOT_TRACK:-1}" \
-    PI_SELF_UPDATE_COMMAND="pi-self-update {packageName} {version} {installSpec}" \
-    PI_SANDBOX_UNSAFE=0 \
-    command pi "$@"
+  # PI_SANDBOX_UNSAFE=0: a shell that inherited the escape hatch still gets the sandbox.
+  PI_SANDBOX_UNSAFE=0 _pi_launch "$@"
 }
 
-# Explicit escape hatch: runs Pi directly on the host with NO Gondolin VM.
+# Explicit escape hatch: Pi's tools run directly on the host, with no VM.
 function pi-unsafe {
   print -u2 "========================================================================"
-  print -u2 "WARNING: Starting Pi WITHOUT Gondolin sandbox (pi-unsafe)."
+  print -u2 "WARNING: Starting Pi WITHOUT the sandbox (pi-unsafe)."
   print -u2 "Built-in tools have FULL host filesystem, credential, and network access."
   print -u2 "========================================================================"
-  NO_ANON_PING=1 DO_NOT_TRACK="${DO_NOT_TRACK:-1}" \
-    PI_SELF_UPDATE_COMMAND="pi-self-update {packageName} {version} {installSpec}" \
-    PI_SANDBOX_UNSAFE=1 \
-    command pi "$@"
+  PI_SANDBOX_UNSAFE=1 _pi_launch "$@"
 }
