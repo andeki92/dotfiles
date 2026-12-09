@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MINIMUM_VERSION="v8.20"
 SCRIPT_NAME=$(basename "$0")
 HOOK_TYPE="${1:-}"
 
 if ! command -v gitleaks &>/dev/null; then
   cat >&2 <<EOF
-WARNING: gitleaks is not installed. Skipping secrets detection.
-Please install at least version v$MINIMUM_VERSION using "asdf install" or see:
+ERROR: gitleaks is not installed: refusing to run without secrets detection.
+Install the pinned version (config/mise/.config/mise/config.toml) with
+"mise install", or see
 https://gitlab.com/gitlab-com/gl-security/security-research/gitleaks-endpoint-installer.
 EOF
-  exit 0
+  exit 1
 fi
 
 if [ -z "$HOOK_TYPE" ]; then

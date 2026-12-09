@@ -17,12 +17,9 @@ config/rex/.config/rex/projects.lua
 config/rex/.config/rex/logs/
 config/rex/.config/rex/.claude/
 
-# Skill symlinks auto-installed by third-party CLI installers (e.g. hf)
-config/claude/.claude/skills/hf-cli
-
-# The Claude app's skill sync: its synced copies and its trash
-config/claude/.claude/skills/.trash/
-config/claude/.claude/skills/synced/
+# The Claude app's skill state: synced copies, its trash, and the symlinks
+# third-party installers (e.g. hf) drop in. Nothing under skills/ is tracked.
+config/claude/.claude/skills/
 
 # mise: the role links scripts/roles.sh makes, and machine-local config. Only
 # here if stow ever folds ~/.config/mise into the repo.
@@ -44,3 +41,10 @@ config/pi/.config/pi-sandbox/gh-token
 # The same, where the old layout kept them (scripts/pi-setup.sh moves them out)
 config/pi/.config/sandbox.local.toml
 config/pi/.config/sandbox-gh-token
+
+# Drafts, Python bytecode, and the platform link post-stow.sh makes: the
+# global ignore (config/git) covers these on stowed machines; mirror them so
+# a fresh clone, a CI checkout, or a pre-stow machine is covered too.
+/.scratch/
+**/__pycache__/
+/config/git/.config/git/config-platform
