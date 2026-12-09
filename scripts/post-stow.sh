@@ -155,8 +155,11 @@ report_context() {
     printf "  %-22s -> (unresolved) %s\n" "$label" "$output"
   fi
 
-  [[ $created_repo -eq 1 ]] && rm -rf "$dir/.git"
-  [[ $created_dir -eq 1 ]] && rm -rf "$dir"
+  # if, not &&: a skipped cleanup (a dir that was already there) must not
+  # make this return 1, which set -e turns into an exit before the signing
+  # setup below; a failed rm still does.
+  if [[ $created_repo -eq 1 ]]; then rm -rf "$dir/.git"; fi
+  if [[ $created_dir -eq 1 ]]; then rm -rf "$dir"; fi
 }
 
 echo "Identity routing (as resolved by \`git config\`, target: $target):"
@@ -167,3 +170,64 @@ report_context "<default>" ""
 for i in "${!labels[@]}"; do
   report_context "${labels[$i]}" "${dirs[$i]}"
 done
+
+# --- SSH commit signing. The base config includes local/signing.gitconfig;
+# write it only where a private key that allowed_signers lists exists under
+# ~/.ssh, so signing switches on by itself where the key is and stays off
+# (a comment-only include, which git tolerates) where it isn't.
+signing_file="$LOCAL_DIR/signing.gitconfig"
+signers_file="$GIT_CONFIG_DIR/allowed_signers"
+signer_path=""
+signer_principals=""
+if [[ -f "$signers_file" ]]; then
+  # A line is `principals [options] keytype blob [comment]`, and the options
+  # (namespaces="git", valid-after=...) are optional: the blob is the field
+  # after the first one that names a key type.
+  # The || keeps a last line that has no newline.
+  fields=()
+  while read -r -a fields || (( ${#fields[@]} )); do
+    (( ${#fields[@]} >= 3 )) || continue
+    [[ "${fields[0]:0:1}" != "#" ]] || continue
+    blob=""
+    for (( i = 1; i < ${#fields[@]} - 1; i++ )); do
+      case "${fields[i]}" in
+        ssh-* | ecdsa-sha2-* | sk-*) blob="${fields[i + 1]}"; break ;;
+      esac
+    done
+    [[ -n "$blob" ]] || continue
+    for pub in "$HOME"/.ssh/*.pub; do
+      [[ -f "$pub" && -f "${pub%.pub}" ]] || continue
+      if [[ "$(awk '{print $2; exit}' "$pub")" == "$blob" ]]; then
+        signer_path="${pub%.pub}"
+        signer_principals="${fields[0]}"
+        break 2
+      fi
+    done
+  done < "$signers_file"
+fi
+
+mkdir -p "$LOCAL_DIR"
+if [[ -n "$signer_path" ]]; then
+  # Built aside and moved into place, so git never reads a half-written
+  # include, and a file an earlier run left comment-only loses its
+  # "signing stays off" note.
+  tmp_file="$signing_file.tmp"
+  echo "# Written by scripts/post-stow.sh: sign commits and tags with this key." > "$tmp_file"
+  git config -f "$tmp_file" gpg.format ssh
+  git config -f "$tmp_file" user.signingKey "$signer_path"
+  git config -f "$tmp_file" commit.gpgsign true
+  git config -f "$tmp_file" tag.gpgSign true
+  mv -f "$tmp_file" "$signing_file"
+  echo "Commit signing: $signer_path (allowed_signers lists it for $signer_principals)"
+  # git verify-commit trusts the key whatever the commit's email; a forge
+  # shows the commit as verified only when this key is registered there as a
+  # signing key and the commit's email is verified on the same account.
+  echo "  For a verified badge on the forge, add $signer_path.pub there as a signing key."
+else
+  {
+    echo "# Written by scripts/post-stow.sh: no private key under ~/.ssh matches"
+    echo "# a key allowed_signers lists, so commit signing stays off here. Add the"
+    echo "# key (or list yours in allowed_signers) and re-run this script."
+  } > "$signing_file"
+  echo "Commit signing: off (no allowed_signers key under ~/.ssh)"
+fi

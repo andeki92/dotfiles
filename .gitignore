@@ -29,6 +29,11 @@ config/mise/.config/mise/config.local.toml
 # Homebrew's lock for trust.json (brew trust writes both under ~/.config/homebrew)
 config/brew/.config/homebrew/trust.json.lock
 
+# Machine-local git includes scripts/post-stow.sh writes (signing, WSL's
+# credential helper, identity stubs): they land here where stow folded
+# ~/.config/git into the repo.
+config/git/.config/git/local/
+
 
 # Machine-local sandbox overrides and host-side GitHub token file (never commit)
 config/pi/.config/pi-sandbox/sandbox.local.toml
