@@ -1,0 +1,5 @@
+# Not linked into ~: the docs and what scripts/pi-setup.sh installs.
+^/README.*
+^/setup
+\.stow-local-ignore
+\.DS_Store

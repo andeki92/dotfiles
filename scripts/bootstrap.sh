@@ -156,7 +156,7 @@ role_on() { [[ "$chosen" == *" $1 "* ]]; }
 # --- 2. Packages: every machine's, then this OS's, then the roles'.
 packages=(atuin brew claude git herdr mise starship yamllint zsh)
 if [[ "$os" == macos ]]; then packages+=(asimov ghostty karabiner rex rex-acp zed); fi
-if role_on agents && [[ "$os" != macos ]]; then packages+=(pi); fi
+if role_on agents; then packages+=(pi); fi
 
 # The submodules (zsh-defer) before stow, so their files are there to link.
 # A clone without --recurse-submodules leaves them empty, and every zsh then
@@ -168,7 +168,7 @@ step "Linking packages ($os, roles:${chosen% }): ${packages[*]}"
 # A tool's own directory exists before stow runs, so stow links the files in
 # it and never the directory itself, which would put every file the tool
 # writes there into this repo.
-own_dirs=("$HOME/.config/mise" "$HOME/.claude" "$HOME/.local/bin" "$HOME/.local/share")
+own_dirs=("$HOME/.config/mise" "$HOME/.claude" "$HOME/.local/bin" "$HOME/.local/share" "$HOME/.config/pi-sandbox")
 if [[ "$os" == macos ]]; then own_dirs+=("$HOME/.config/rex"); fi
 for d in "${own_dirs[@]}"; do
   if [[ -L "$d" && "$(cd "$d" && pwd -P)" == "$DOTFILES_ROOT"/* ]]; then
@@ -237,7 +237,7 @@ fi
 if role_on agents; then
   step "Role agents"
   run "$SCRIPTS/atuin-setup.sh" || warn "atuin-setup failed: see above"
-  if [[ "$os" != macos ]]; then run "$SCRIPTS/pi-bootstrap.sh"; fi
+  run "$SCRIPTS/pi-setup.sh"
 fi
 
 # The shell this ran from may not have Homebrew on its PATH (Linux, fresh

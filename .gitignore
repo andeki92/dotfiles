@@ -32,9 +32,7 @@ config/mise/.config/mise/config.local.toml
 # Homebrew's lock for trust.json (brew trust writes both under ~/.config/homebrew)
 config/brew/.config/homebrew/trust.json.lock
 
-# Installed runtime dependencies for the local Pi team package (recreated by scripts/pi-bootstrap.sh)
-config/pi/.local/share/pi-team-package/node_modules/
 
 # Machine-local sandbox overrides and host-side GitHub token file (never commit)
-config/pi/.config/sandbox.local.toml
-config/pi/.config/sandbox-gh-token
+config/pi/.config/pi-sandbox/sandbox.local.toml
+config/pi/.config/pi-sandbox/gh-token

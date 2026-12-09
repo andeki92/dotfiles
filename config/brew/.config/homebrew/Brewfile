@@ -61,13 +61,13 @@ if role?("agents")
   if OS.mac?
     tap "anthropics/tap"
     cask "anthropics/tap/ant" # Claude API CLI; `ant auth login` writes the profiles `c --sr` uses
-    # Pi's Gondolin sandbox (config/pi): guest-image tools. The VM itself runs on
+    # pi-sandbox (scripts/pi-setup.sh): guest-image tools. The VM itself runs on
     # Hypervisor.framework via krun (no QEMU), and macOS ships cpio.
-    brew "e2fsprogs"         # mke2fs (keg-only; pi scripts find it via brew --prefix)
+    brew "e2fsprogs"         # mke2fs (keg-only; pi-sandbox finds it via brew --prefix)
     brew "lz4"               # initramfs compression
   end
   if OS.linux?
-    # Pi's Gondolin sandbox (config/pi): VM backend and guest-image tools
+    # pi-sandbox (scripts/pi-setup.sh): VM backend and guest-image tools
     brew "qemu"
     brew "e2fsprogs"         # mke2fs
     brew "cpio"              # initramfs archives
