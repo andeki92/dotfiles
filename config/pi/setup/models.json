@@ -1,0 +1,31 @@
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "omlx": {
+      "baseUrl": "http://127.0.0.1:8000/v1",
+      "api": "openai-completions",
+      "apiKey": "!python3 -c 'import json,os;print(json.load(open(os.path.expanduser(\"~/.omlx/settings.json\")))[\"auth\"][\"api_key\"])'",
+      "compat": {
+        "thinkingFormat": "qwen-chat-template"
+      },
+      "models": [
+        {
+          "id": "local-coder",
+          "name": "Local coder (oMLX)",
+          "reasoning": true,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 131072,
+          "maxTokens": 32768,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      ]
+    }
+  }
+}

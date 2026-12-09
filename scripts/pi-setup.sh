@@ -76,6 +76,7 @@ link() { # target link — only replaces a link, never a real file
   fi
 }
 link "$SETUP/AGENTS.md" "$AGENT_DIR/AGENTS.md"
+link "$SETUP/models.json" "$AGENT_DIR/models.json"
 for p in "$SETUP"/prompts/*.md; do link "$p" "$AGENT_DIR/prompts/$(basename "$p")"; done
 
 # 4. herdr's agent-state hook
