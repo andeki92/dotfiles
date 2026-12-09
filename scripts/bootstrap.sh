@@ -221,11 +221,13 @@ fi
 
 # lefthook's hooks live in .git/hooks, per-clone state that never travels with
 # the repo: install them here so this machine's commits and pushes run the
-# secrets detection and yamllint in lefthook.yaml. Idempotent.
-if command -v lefthook >/dev/null 2>&1; then
+# secrets detection and yamllint in lefthook.yaml. Idempotent. A dry run
+# never loads mise's tools onto PATH, so it prints the step either way.
+step "Git hooks"
+if (( dry )) || command -v lefthook >/dev/null 2>&1; then
   run lefthook install
 else
-  warn "lefthook not found: no git hooks installed (re-run bootstrap once mise is available)"
+  warn "lefthook not found: no git hooks installed, so commits here skip the secrets scan (re-run bootstrap once mise has installed it)"
 fi
 
 # --- 5. CLI installers and the git platform config.

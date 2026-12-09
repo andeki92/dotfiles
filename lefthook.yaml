@@ -1,4 +1,8 @@
 ---
+# A hook that can't find lefthook fails instead of letting the commit or push
+# through unscanned (a git GUI without mise's tools on PATH, say).
+assert_lefthook_installed: true
+
 pre-push:
   parallel: true
   commands:
