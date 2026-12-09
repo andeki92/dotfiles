@@ -16,7 +16,7 @@
 # 1. work out the roles: --roles, the roles file, or every role (no file yet)
 # 2. stow the packages for this OS and these roles (--dry-run simulates it)
 # 3. write the roles and link their mise tools (scripts/roles.sh)
-# 4. brew bundle --global, then mise install
+# 4. brew bundle --global, then mise install, then lefthook's git hooks
 # 5. scripts/installers.sh and scripts/post-stow.sh
 # 6. herdr's setup, then each chosen role's (agents: atuin, and Pi off macOS)
 
@@ -217,6 +217,17 @@ if command -v mise >/dev/null 2>&1; then
   if (( ! dry )); then eval "$(mise env -s bash)"; fi
 else
   warn "mise not found: the Brewfile installs it (skipped in a dry run)."
+fi
+
+# lefthook's hooks live in .git/hooks, per-clone state that never travels with
+# the repo: install them here so this machine's commits and pushes run the
+# secrets detection and yamllint in lefthook.yaml. Idempotent. A dry run
+# never loads mise's tools onto PATH, so it prints the step either way.
+step "Git hooks"
+if (( dry )) || command -v lefthook >/dev/null 2>&1; then
+  run lefthook install
+else
+  warn "lefthook not found: no git hooks installed, so commits here skip the secrets scan (re-run bootstrap once mise has installed it)"
 fi
 
 # --- 5. CLI installers and the git platform config.
