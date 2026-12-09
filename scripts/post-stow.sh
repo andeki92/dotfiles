@@ -167,3 +167,53 @@ report_context "<default>" ""
 for i in "${!labels[@]}"; do
   report_context "${labels[$i]}" "${dirs[$i]}"
 done
+
+# --- SSH commit signing. The base config includes local/signing.gitconfig;
+# write it only where a private key that allowed_signers lists exists under
+# ~/.ssh, so signing switches on by itself where the key is and stays off
+# (a comment-only include, which git tolerates) where it isn't.
+signing_file="$LOCAL_DIR/signing.gitconfig"
+signers_file="$GIT_CONFIG_DIR/allowed_signers"
+found_key=""
+found_principal=""
+if [[ -f "$signers_file" ]]; then
+  while read -r principal keytype keyblob; do
+    [[ -n "${keyblob:-}" && "${principal:0:1}" != "#" ]] || continue
+    for pub in "$HOME"/.ssh/*.pub; do
+      [[ -f "$pub" ]] || continue
+      if [[ "$(awk '{print $2; exit}' "$pub")" == "$keyblob" ]]; then
+        priv="${pub%.pub}"
+        if [[ -f "$priv" ]]; then
+          found_key="$priv"
+          found_principal="$principal"
+          break 2
+        fi
+      fi
+    done
+  done < "$signers_file"
+fi
+
+mkdir -p "$LOCAL_DIR"
+if [[ -n "$found_key" ]]; then
+  git config -f "$signing_file" user.signingKey "$found_key"
+  git config -f "$signing_file" commit.gpgsign true
+  git config -f "$signing_file" tag.gpgSign true
+  echo "Commit signing: $found_key (allowed for $found_principal)"
+  # Warn when the default identity's email has no allowed_signers entry for
+  # the key: those commits sign, but git verifies them as bad signatures.
+  probe_dir="$(mktemp -d)"
+  default_email="$(git -C "$probe_dir" config --get user.email 2>/dev/null || true)"
+  rm -rf "$probe_dir"
+  if [[ -n "$default_email" && "$default_email" != "$found_principal" ]]; then
+    echo "  ⚠️  the default identity is $default_email, but the key is allowed"
+    echo "     for $found_principal: add $default_email to allowed_signers for"
+    echo "     that key (or commit under $found_principal) or signatures verify as bad."
+  fi
+else
+  {
+    echo "# Written by scripts/post-stow.sh: no private key under ~/.ssh matches"
+    echo "# a key allowed_signers lists, so commit signing stays off here. Add the"
+    echo "# key (or list yours in allowed_signers) and re-run this script."
+  } > "$signing_file"
+  echo "Commit signing: off (no allowed_signers key under ~/.ssh)"
+fi
