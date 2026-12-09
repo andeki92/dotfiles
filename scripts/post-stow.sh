@@ -180,7 +180,9 @@ if [[ -f "$signers_file" ]]; then
   # A line is `principals [options] keytype blob [comment]`, and the options
   # (namespaces="git", valid-after=...) are optional: the blob is the field
   # after the first one that names a key type.
-  while read -r -a fields; do
+  # The || keeps a last line that has no newline.
+  fields=()
+  while read -r -a fields || (( ${#fields[@]} )); do
     (( ${#fields[@]} >= 3 )) || continue
     [[ "${fields[0]:0:1}" != "#" ]] || continue
     blob=""
@@ -203,12 +205,16 @@ fi
 
 mkdir -p "$LOCAL_DIR"
 if [[ -n "$signer_path" ]]; then
-  # Written afresh, so a file an earlier run left comment-only loses its
+  # Built aside and moved into place, so git never reads a half-written
+  # include, and a file an earlier run left comment-only loses its
   # "signing stays off" note.
-  echo "# Written by scripts/post-stow.sh: sign commits and tags with this key." > "$signing_file"
-  git config -f "$signing_file" user.signingKey "$signer_path"
-  git config -f "$signing_file" commit.gpgsign true
-  git config -f "$signing_file" tag.gpgSign true
+  tmp_file="$signing_file.tmp"
+  echo "# Written by scripts/post-stow.sh: sign commits and tags with this key." > "$tmp_file"
+  git config -f "$tmp_file" gpg.format ssh
+  git config -f "$tmp_file" user.signingKey "$signer_path"
+  git config -f "$tmp_file" commit.gpgsign true
+  git config -f "$tmp_file" tag.gpgSign true
+  mv -f "$tmp_file" "$signing_file"
   echo "Commit signing: $signer_path (allowed_signers lists it for $signer_principals)"
   # git verify-commit trusts the key whatever the commit's email; a forge
   # shows the commit as verified only when this key is registered there as a

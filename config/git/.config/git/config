@@ -57,14 +57,13 @@ autocorrect = prompt
 path = ~/.config/git/config-platform
 
 # SSH commit signing. scripts/post-stow.sh writes local/signing.gitconfig
-# only on a machine that holds a private key allowed_signers lists; git
-# skips the include while that file is absent or comment-only, so machines
-# without the key commit unsigned instead of failing.
+# (gpg.format = ssh, the key, and signing on) only on a machine that holds a
+# private key allowed_signers lists; git skips the include while that file is
+# absent or comment-only, so machines without the key commit unsigned instead
+# of failing, and keep their own signing format. Verifying needs no format:
+# git reads it from the signature.
 [include]
 path = ~/.config/git/local/signing.gitconfig
-
-[gpg]
-format = ssh
 
 [gpg "ssh"]
 allowedSignersFile = ~/.config/git/allowed_signers
