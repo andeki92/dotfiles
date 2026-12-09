@@ -7,6 +7,10 @@ language: en-US
 reviews:
   profile: chill
   high_level_summary: true
+  # In CodeRabbit's walkthrough comment, not appended to the PR description:
+  # the description is the squash commit's message, and `1st pr edit`
+  # refuses to rewrite a body changed on the forge.
+  high_level_summary_in_walkthrough: true
   poem: false
   in_progress_fortune: false
   sequence_diagrams: false
