@@ -174,41 +174,46 @@ done
 # (a comment-only include, which git tolerates) where it isn't.
 signing_file="$LOCAL_DIR/signing.gitconfig"
 signers_file="$GIT_CONFIG_DIR/allowed_signers"
-found_key=""
-found_principal=""
+signer_path=""
+signer_principals=""
 if [[ -f "$signers_file" ]]; then
-  while read -r principal keytype keyblob; do
-    [[ -n "${keyblob:-}" && "${principal:0:1}" != "#" ]] || continue
+  # A line is `principals [options] keytype blob [comment]`, and the options
+  # (namespaces="git", valid-after=...) are optional: the blob is the field
+  # after the first one that names a key type.
+  while read -r -a fields; do
+    (( ${#fields[@]} >= 3 )) || continue
+    [[ "${fields[0]:0:1}" != "#" ]] || continue
+    blob=""
+    for (( i = 1; i < ${#fields[@]} - 1; i++ )); do
+      case "${fields[i]}" in
+        ssh-* | ecdsa-sha2-* | sk-*) blob="${fields[i + 1]}"; break ;;
+      esac
+    done
+    [[ -n "$blob" ]] || continue
     for pub in "$HOME"/.ssh/*.pub; do
-      [[ -f "$pub" ]] || continue
-      if [[ "$(awk '{print $2; exit}' "$pub")" == "$keyblob" ]]; then
-        priv="${pub%.pub}"
-        if [[ -f "$priv" ]]; then
-          found_key="$priv"
-          found_principal="$principal"
-          break 2
-        fi
+      [[ -f "$pub" && -f "${pub%.pub}" ]] || continue
+      if [[ "$(awk '{print $2; exit}' "$pub")" == "$blob" ]]; then
+        signer_path="${pub%.pub}"
+        signer_principals="${fields[0]}"
+        break 2
       fi
     done
   done < "$signers_file"
 fi
 
 mkdir -p "$LOCAL_DIR"
-if [[ -n "$found_key" ]]; then
-  git config -f "$signing_file" user.signingKey "$found_key"
+if [[ -n "$signer_path" ]]; then
+  # Written afresh, so a file an earlier run left comment-only loses its
+  # "signing stays off" note.
+  echo "# Written by scripts/post-stow.sh: sign commits and tags with this key." > "$signing_file"
+  git config -f "$signing_file" user.signingKey "$signer_path"
   git config -f "$signing_file" commit.gpgsign true
   git config -f "$signing_file" tag.gpgSign true
-  echo "Commit signing: $found_key (allowed for $found_principal)"
-  # Warn when the default identity's email has no allowed_signers entry for
-  # the key: those commits sign, but git verifies them as bad signatures.
-  probe_dir="$(mktemp -d)"
-  default_email="$(git -C "$probe_dir" config --get user.email 2>/dev/null || true)"
-  rm -rf "$probe_dir"
-  if [[ -n "$default_email" && "$default_email" != "$found_principal" ]]; then
-    echo "  ⚠️  the default identity is $default_email, but the key is allowed"
-    echo "     for $found_principal: add $default_email to allowed_signers for"
-    echo "     that key (or commit under $found_principal) or signatures verify as bad."
-  fi
+  echo "Commit signing: $signer_path (allowed_signers lists it for $signer_principals)"
+  # git verify-commit trusts the key whatever the commit's email; a forge
+  # shows the commit as verified only when this key is registered there as a
+  # signing key and the commit's email is verified on the same account.
+  echo "  For a verified badge on the forge, add $signer_path.pub there as a signing key."
 else
   {
     echo "# Written by scripts/post-stow.sh: no private key under ~/.ssh matches"

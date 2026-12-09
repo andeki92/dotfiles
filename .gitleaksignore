@@ -1,0 +1,4 @@
+# generic-api-key on `found_key=""` in post-stow.sh: an empty shell variable,
+# not a secret. The commit is already on the branch and pushes are never
+# forced, so its finding is allowed by fingerprint.
+b4efaec5e78afdb51c5e28fdb1f1487229eee7bd:scripts/post-stow.sh:generic-api-key:177
