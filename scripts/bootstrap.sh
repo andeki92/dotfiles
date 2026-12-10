@@ -157,8 +157,12 @@ brew_missing_commands() {
   local repo
   repo="$("$brew_bin" --repository)"
   for kind in tap formula cask; do
+    # As an account that can't write Homebrew's lock folder, brew prints the
+    # list and then exits non-zero, failing to refresh its API data: keep the
+    # list. The base set always has formulae, so an empty one is a failure.
     list="$(HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_DOTFILES_ROLES="$chosen" "$brew_bin" bundle list \
-      --file="$DOTFILES_ROOT/config/brew/.config/homebrew/Brewfile" "--$kind" 2>/dev/null)" || return 1
+      --file="$DOTFILES_ROOT/config/brew/.config/homebrew/Brewfile" "--$kind" 2>/dev/null)" || true
+    if [[ "$kind" == formula && -z "$list" ]]; then return 1; fi
     while IFS= read -r name; do
       [[ -n "$name" ]] || continue
       missing=0
