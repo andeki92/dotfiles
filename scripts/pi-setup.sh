@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Pi, sandboxed by pi-sandbox (https://github.com/andeki92/pi-sandbox), with
-# this repo's choices on top: the pinned pi-sandbox release, extra packages,
+# this repo's choices on top: pi-sandbox's latest release, extra packages,
 # global AGENTS.md, prompts, codemode, and the herdr integration.
 # The sandbox policy itself is config/pi/.config/pi-sandbox/sandbox.toml (stowed).
 # Idempotent; scripts/bootstrap.sh runs it for the agents role.
 set -euo pipefail
 
-# The pi-sandbox release this repo uses. Its tags can't be moved or deleted,
-# so this names exact code. Bump it, then re-run this script.
-PI_SANDBOX_REF="v0.2.0"
 PI_SANDBOX_REPO="https://github.com/andeki92/pi-sandbox"
+# No pin: pi-sandbox keeps itself on its latest release (`pi-sandbox upgrade`,
+# which its `pi` launcher runs hourly), so a pin here would only move a
+# self-updated machine back. This is only read to install it the first time.
+PI_SANDBOX_LATEST_URL="https://api.github.com/repos/andeki92/pi-sandbox/releases/latest"
 
 DOTFILES_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SETUP="$DOTFILES_ROOT/config/pi/setup"
@@ -42,13 +43,31 @@ move_legacy() { # old-name new-name
 move_legacy sandbox.local.toml sandbox.local.toml
 move_legacy sandbox-gh-token gh-token
 
-# 1. pi-sandbox at the pinned release
-if [[ ! -d "$PKG_DIR/.git" ]]; then
-  log "Cloning pi-sandbox $PI_SANDBOX_REF..."
-  git clone --quiet "$PI_SANDBOX_REPO" "$PKG_DIR"
+# 1. pi-sandbox at its latest release
+if [[ -f "$PKG_DIR/libexec/upgrade.mjs" ]]; then
+  # An install that updates itself: move it the way its launcher does. A refused
+  # or failed upgrade rolls itself back, so carry on with the installed release.
+  "$PKG_DIR/bin/pi-sandbox" upgrade ||
+    log "WARN: pi-sandbox upgrade refused or failed (exit $?); carrying on with the installed release"
+else
+  # A fresh machine, or an install older than the updater: check out the latest
+  # release tag. From a release with the updater on, pi-sandbox keeps itself current.
+  tag="$(curl -fsSL --max-time 15 "$PI_SANDBOX_LATEST_URL" | node -e '
+let tag = "";
+try { tag = JSON.parse(require("node:fs").readFileSync(0, "utf8")).tag_name; } catch {}
+process.stdout.write(typeof tag === "string" ? tag : "");
+')" || tag=""
+  if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    log "ERROR: could not read pi-sandbox's latest release tag from $PI_SANDBOX_LATEST_URL (got \"$tag\")"
+    exit 1
+  fi
+  if [[ ! -d "$PKG_DIR/.git" ]]; then
+    log "Cloning pi-sandbox $tag..."
+    git clone --quiet "$PI_SANDBOX_REPO" "$PKG_DIR"
+  fi
+  git -C "$PKG_DIR" fetch --quiet --tags origin
+  git -C "$PKG_DIR" -c advice.detachedHead=false checkout --quiet "$tag"
 fi
-git -C "$PKG_DIR" fetch --quiet --tags origin
-git -C "$PKG_DIR" -c advice.detachedHead=false checkout --quiet "$PI_SANDBOX_REF"
 
 # 2. Pi, the sandbox, settings and launcher; plus this repo's pinned packages
 "$PKG_DIR/bin/pi-sandbox" bootstrap --packages "$SETUP/packages.json"
