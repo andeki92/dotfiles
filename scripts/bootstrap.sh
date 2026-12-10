@@ -255,7 +255,9 @@ if (( dry )); then
   # a link should go is a conflict, and stow then changes nothing at all.
   printf '  $ stow --simulate --restow %s\n' "${packages[*]}"
   if command -v stow >/dev/null 2>&1; then
-    stow --simulate --restow "${packages[@]}"
+    # A dry run goes on past a conflict, so the steps after it still print.
+    stow --simulate --restow "${packages[@]}" ||
+      warn "a real run stops here: move the conflicting files above aside first"
   else
     warn "stow isn't installed yet, so the dry run can't check for conflicts"
   fi
