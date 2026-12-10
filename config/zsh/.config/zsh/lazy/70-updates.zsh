@@ -58,18 +58,16 @@ _dotfiles_root() {
 }
 
 # Pull the dotfiles' main and re-run bootstrap, which links new files and
-# installs what the package lists added. Only on main with no uncommitted
-# changes: a checkout with work in progress is left alone.
+# installs what the package lists added. Only on main: a branch in progress
+# is left alone. Uncommitted changes don't stop it, since tools write through
+# their stowed links (Claude Code into settings.json); git's --ff-only pull
+# refuses by itself when the incoming commits touch a changed file.
 update_dotfiles() {
   local repo branch
   repo="$(_dotfiles_root)" || { echo "update_dotfiles: ~/.config/zsh isn't stowed from a dotfiles repo" >&2; return 1; }
   branch="$(git -C "$repo" symbolic-ref --short -q HEAD)"
   if [[ "$branch" != main ]]; then
     echo "update_dotfiles: $repo is on ${branch:-a detached HEAD}, not main: left alone"
-    return 0
-  fi
-  if [[ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]]; then
-    echo "update_dotfiles: $repo has uncommitted changes: left alone"
     return 0
   fi
   echo "Updating the dotfiles in $repo..."

@@ -108,7 +108,9 @@ and skips it, and the update reminder leaves it out.
 `update_all` (lazy/70-updates.zsh) runs `update_dotfiles`, then
 `update_brew`, `update_mise` and `update_1st`. `update_dotfiles` pulls this
 repo's `main` and re-runs `scripts/bootstrap.sh`, but leaves a checkout on
-another branch, or with uncommitted changes, alone. Every few days a new shell
+another branch alone. Uncommitted changes don't stop it (Claude Code writes
+through its stowed `settings.json`): the `--ff-only` pull refuses by itself
+when an incoming commit touches a changed file. Every few days a new shell
 reminds you of whichever is due. Claude Code updates itself, as does
 pi-sandbox from its launcher; `pi update` takes Pi to a new release.
 
