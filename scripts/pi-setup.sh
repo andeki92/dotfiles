@@ -66,6 +66,19 @@ process.stdout.write(typeof tag === "string" ? tag : "");
     git clone --quiet "$PI_SANDBOX_REPO" "$PKG_DIR"
   fi
   git -C "$PKG_DIR" fetch --quiet --tags origin
+  # The checks pi-sandbox upgrade makes before it installs a release: an
+  # annotated tag, on origin's main, whose package.json names the tag's version.
+  refuse() { log "ERROR: not installing pi-sandbox $tag: $*"; exit 1; }
+  [[ "$(git -C "$PKG_DIR" cat-file -t "refs/tags/$tag" 2>/dev/null)" == tag ]] ||
+    refuse "it is not an annotated tag"
+  git -C "$PKG_DIR" merge-base --is-ancestor "refs/tags/$tag^{commit}" refs/remotes/origin/main 2>/dev/null ||
+    refuse "it is not on origin's main"
+  version="$(git -C "$PKG_DIR" show "refs/tags/$tag^{commit}:package.json" 2>/dev/null | node -e '
+let v = "";
+try { v = JSON.parse(require("node:fs").readFileSync(0, "utf8")).version; } catch {}
+process.stdout.write(typeof v === "string" ? v : "");
+')" || version=""
+  [[ "$version" == "${tag#v}" ]] || refuse "its package.json gives version \"$version\""
   git -C "$PKG_DIR" -c advice.detachedHead=false checkout --quiet "$tag"
 fi
 
