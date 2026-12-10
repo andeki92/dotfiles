@@ -79,7 +79,8 @@ try { v = JSON.parse(require("node:fs").readFileSync(0, "utf8")).version; } catc
 process.stdout.write(typeof v === "string" ? v : "");
 ')" || version=""
   [[ "$version" == "${tag#v}" ]] || refuse "its package.json gives version \"$version\""
-  git -C "$PKG_DIR" -c advice.detachedHead=false checkout --quiet "$tag"
+  # The tag's commit, detached: a local branch of the same name can't stand in.
+  git -C "$PKG_DIR" -c advice.detachedHead=false checkout --quiet --detach "refs/tags/$tag^{commit}"
 fi
 
 # 2. Pi, the sandbox, settings and launcher; plus this repo's pinned packages
