@@ -19,6 +19,10 @@
 # 4. brew bundle --global, then mise install, then lefthook's git hooks
 # 5. scripts/installers.sh and scripts/post-stow.sh
 # 6. herdr's setup, then each chosen role's (agents: atuin, and Pi off macOS)
+#
+# Homebrew another account owns, as on a machine whose admin account keeps it
+# while this one runs the work, is read and never written: the run installs
+# nothing with it, prints what that account should install, and goes on.
 
 set -euo pipefail
 
@@ -113,6 +117,7 @@ brew_bin="$(find_brew || true)"
 if [[ -z "$brew_bin" ]]; then
   # The official installer: it asks for sudo once, and on Linux it names any
   # missing build prerequisites (build-essential procps curl file git).
+  # shellcheck disable=SC2016 # printed as the command, not run
   printf '  $ /bin/bash -c "$(curl -fsSL %s)"\n' "$brew_install_url"
   if (( ! dry )); then
     /bin/bash -c "$(curl -fsSL "$brew_install_url")"
@@ -120,16 +125,71 @@ if [[ -z "$brew_bin" ]]; then
     [[ -n "$brew_bin" ]] || { echo "Homebrew's installer finished, but no brew was found" >&2; exit 1; }
   fi
 fi
+brew_ours=1
+brew_owner=""
 if [[ -n "$brew_bin" ]]; then
   eval "$("$brew_bin" shellenv)" # brew and what it installs on PATH for every step below
   echo "  using $brew_bin"
+  brew_prefix="$("$brew_bin" --prefix)"
+  # The Cellar is what an install writes, and what brew itself checks.
+  brew_cellar="$brew_prefix/Cellar"
+  [[ -d "$brew_cellar" ]] || brew_cellar="$brew_prefix"
+  if [[ ! -w "$brew_cellar" ]]; then
+    brew_ours=0
+    if [[ "$os" == macos ]]; then
+      brew_owner="$(stat -f %Su "$brew_cellar" 2>/dev/null || true)"
+    else
+      brew_owner="$(stat -c %U "$brew_cellar" 2>/dev/null || true)"
+    fi
+    brew_owner="${brew_owner:-the account that owns it}"
+    warn "$brew_cellar belongs to $brew_owner, so this run installs nothing with Homebrew"
+  fi
 fi
+
+# What the Brewfile asks for and Homebrew lacks, as the commands its owner
+# runs. `brew bundle list` only reads the Brewfile: the repo's copy, which a
+# dry run has before stow places it, with the roles chosen above, which the
+# roles file may not hold yet. Whether each entry is there is read from
+# Homebrew's folders, since brew run by an account that can't write them may
+# try to and fail.
+brew_missing_commands() {
+  local kind name list missing taps="" formulae="" casks=""
+  local repo
+  repo="$("$brew_bin" --repository)"
+  for kind in tap formula cask; do
+    list="$(HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_DOTFILES_ROLES="$chosen" "$brew_bin" bundle list \
+      --file="$DOTFILES_ROOT/config/brew/.config/homebrew/Brewfile" "--$kind" 2>/dev/null)" || return 1
+    while IFS= read -r name; do
+      [[ -n "$name" ]] || continue
+      missing=0
+      case "$kind" in
+        tap) [[ -d "$repo/Library/Taps/${name%%/*}/homebrew-${name#*/}" ]] || missing=1 ;;
+        formula) [[ -e "$brew_prefix/opt/${name##*/}" ]] || missing=1 ;;
+        cask) [[ -d "$brew_prefix/Caskroom/${name##*/}" ]] || missing=1 ;;
+      esac
+      if (( missing )); then
+        case "$kind" in
+          tap) taps="$taps $name" ;;
+          formula) formulae="$formulae $name" ;;
+          cask) casks="$casks $name" ;;
+        esac
+      fi
+    done <<< "$list"
+  done
+  if [[ -n "$taps" ]]; then echo "brew tap$taps"; fi
+  if [[ -n "$formulae" ]]; then echo "brew install$formulae"; fi
+  if [[ -n "$casks" ]]; then echo "brew install --cask$casks"; fi
+}
 
 step "stow"
 if command -v stow >/dev/null 2>&1; then
   echo "  using $(command -v stow)"
-elif [[ -n "$brew_bin" ]]; then
+elif [[ -n "$brew_bin" ]] && (( brew_ours )); then
   run "$brew_bin" install stow
+elif [[ -n "$brew_bin" ]]; then
+  # Step 2 can't run without it, and this account can't install it.
+  warn "stow is missing. As $brew_owner: brew install stow"
+  if (( ! dry )); then exit 1; fi
 else
   printf '  $ brew install stow\n' # a dry run without Homebrew yet
 fi
@@ -153,9 +213,20 @@ done
 chosen=" $(printf '%s ' $chosen)" # a space on each side of every role
 role_on() { [[ "$chosen" == *" $1 "* ]]; }
 
+# The workstation role took your own machine's apps and logins out of the
+# base set. A roles file written before it existed lacks it, and that machine
+# would quietly stop getting them: say so where it still has them.
+if [[ -z "$roles" && -f "$roles_file" ]] && ! role_on workstation; then
+  if command -v glab >/dev/null 2>&1 || [[ -L "$HOME/.config/ghostty" ]]; then
+    warn "this machine has glab or Ghostty's config, but its roles don't include workstation, which now holds them."
+    warn "On your own machine, add it: scripts/roles.sh${chosen}workstation"
+  fi
+fi
+
 # --- 2. Packages: every machine's, then this OS's, then the roles'.
 packages=(atuin brew claude git herdr mise starship yamllint zsh)
-if [[ "$os" == macos ]]; then packages+=(asimov ghostty karabiner rex rex-acp zed); fi
+if [[ "$os" == macos ]]; then packages+=(rex rex-acp); fi
+if [[ "$os" == macos ]] && role_on workstation; then packages+=(asimov ghostty karabiner zed); fi
 if role_on agents; then packages+=(pi); fi
 
 # The submodules (zsh-defer) before stow, so their files are there to link.
@@ -208,7 +279,19 @@ run "$SCRIPTS/roles.sh" "${roles_args[@]}"
 
 # --- 4. Homebrew packages (zsh among them), then mise.
 step "Homebrew packages"
-run "${brew_bin:-brew}" bundle --global
+if (( brew_ours )) || [[ -z "$brew_bin" ]]; then
+  run "${brew_bin:-brew}" bundle --global
+elif brew_cmds="$(brew_missing_commands)"; then
+  if [[ -n "$brew_cmds" ]]; then
+    warn "As $brew_owner, install what this machine's roles ask for and Homebrew lacks:"
+    while IFS= read -r line; do printf '      %s\n' "$line" >&2; done <<< "$brew_cmds"
+    warn "The steps below go on without them; run this again once they're in."
+  else
+    echo "  everything the Brewfile asks for is installed"
+  fi
+else
+  warn "couldn't read the Brewfile with $brew_bin: compare brew list with config/brew/.config/homebrew/Brewfile and the roles above"
+fi
 
 step "mise tools"
 if command -v mise >/dev/null 2>&1; then

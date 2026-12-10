@@ -15,8 +15,8 @@ only what it uses.
    ```bash
    git clone --recurse-submodules https://github.com/andeki92/dotfiles.git ~/.dotfiles
    cd ~/.dotfiles
-   scripts/bootstrap.sh --roles "infra agents" --dry-run   # see what it would do
-   scripts/bootstrap.sh --roles "infra agents"
+   scripts/bootstrap.sh --roles "workstation infra agents" --dry-run   # see what it would do
+   scripts/bootstrap.sh --roles "workstation infra agents"
    ```
 
 3. Start zsh with the command the last step prints. On Linux that is the full
@@ -48,6 +48,11 @@ node, python, uv, starship, atuin, herdr and Claude Code. A role adds to it:
 | `go` | Go |
 | `agents` | the ant CLI on macOS; Pi in its [pi-sandbox](https://github.com/andeki92/pi-sandbox) micro-VM |
 | `geo` | GDAL |
+| `workstation` | your own machine's apps and logins: glab and git's gitlab.com login through it, `bw`; on macOS Ghostty, Zed, Karabiner, OrbStack, macFUSE, Obsidian, Git Credential Manager, asimov and the App Store apps |
+
+A machine you sit at chooses `workstation`. A machine that runs work for you,
+such as an agent host, leaves it out: no apps nobody looks at, and git there
+holds no login of yours.
 
 ```bash
 scripts/roles.sh               # the roles, this machine's starred
@@ -70,13 +75,42 @@ first line describes it) plus an `if role?("<role>")` block in the Brewfile.
 | Machines | Packages |
 |----------|----------|
 | every machine | atuin brew claude git herdr mise starship yamllint zsh |
-| macOS | asimov ghostty karabiner rex rex-acp zed |
-| role `agents`, off macOS | pi |
+| macOS | rex rex-acp |
+| role `workstation`, macOS | asimov ghostty karabiner zed |
+| role `agents` | pi |
 
 `scripts/bootstrap.sh` stows exactly these. To restow one package by hand:
 `stow -R <package>` from the repo root. Never `stow -R .`, which links every
 tool straight into `~/`, nor `stow -R $(ls config)`, which links other
 platforms' packages too.
+
+## Homebrew another account owns
+
+On a machine whose admin account installed Homebrew, an agent host for
+instance, a standard account can't write to it, and shouldn't: a binary that
+account could replace may be one a root service runs. `scripts/bootstrap.sh`
+notices that its Cellar isn't writable, installs nothing with Homebrew, prints
+the `brew` commands for the Homebrew owner to run (the Brewfile read with
+*this* account's roles), and does the rest. When stow itself is missing it
+stops, since nothing can be linked without it.
+
+```bash
+scripts/bootstrap.sh --roles agents --dry-run   # lists what the owner installs
+# as the Homebrew owner: the printed brew commands
+scripts/bootstrap.sh --roles agents
+```
+
+Keeping Homebrew current is the owner's job there too: `update_brew` says so
+and skips it, and the update reminder leaves it out.
+
+## Keeping a machine current
+
+`update_all` (lazy/70-updates.zsh) runs `update_dotfiles`, then
+`update_brew`, `update_mise` and `update_1st`. `update_dotfiles` pulls this
+repo's `main` and re-runs `scripts/bootstrap.sh`, but leaves a checkout on
+another branch, or with uncommitted changes, alone. Every few days a new shell
+reminds you of whichever is due. Claude Code updates itself, as does
+pi-sandbox from its launcher; `pi update` takes Pi to a new release.
 
 ## Portability rules
 

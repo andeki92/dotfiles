@@ -29,10 +29,14 @@ if is_macos; then
   path=(/usr/local/bin /usr/bin /bin /usr/sbin /sbin $HOME/.local/bin $HOME/.cargo/bin $path)
   # Your own git reaches gitlab.com through glab. This lives in the shell, not
   # git/config-macos, so the claude launchers (eager/47-ai.zsh) can
-  # strip it and agent sessions find no gitlab.com credential.
-  export GIT_CONFIG_COUNT=1
-  export GIT_CONFIG_KEY_0=credential.https://gitlab.com.helper
-  export GIT_CONFIG_VALUE_0='!glab auth git-credential'
+  # strip it and agent sessions find no gitlab.com credential. Only where
+  # glab is (the workstation role): elsewhere git has no gitlab.com login.
+  # By path, since Homebrew's bin joins PATH later, in eager/30-brew.zsh.
+  if [[ -x /opt/homebrew/bin/glab || -x /usr/local/bin/glab ]]; then
+    export GIT_CONFIG_COUNT=1
+    export GIT_CONFIG_KEY_0=credential.https://gitlab.com.helper
+    export GIT_CONFIG_VALUE_0='!glab auth git-credential'
+  fi
 elif is_linux; then
   # Linux-specific minimal settings
   path=(/usr/local/bin /usr/bin /bin /usr/local/sbin /usr/sbin /sbin $HOME/.local/bin $HOME/.cargo/bin $path)
