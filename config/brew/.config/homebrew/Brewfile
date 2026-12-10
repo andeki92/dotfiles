@@ -12,8 +12,15 @@
 
 # brew drops XDG_CONFIG_HOME from the Brewfile's environment (it keeps HOME),
 # so this is ~/.config, the XDG_CONFIG_HOME config/zsh/.zshenv sets.
+# HOMEBREW_DOTFILES_ROLES, when set, stands in for the file: scripts/bootstrap.sh
+# sets it to read the list with roles it hasn't written yet. (brew passes
+# HOMEBREW_* variables through to here.)
 roles_file = File.join(Dir.home, ".config", "dotfiles", "roles")
-@roles = (File.read(roles_file).lines.map { |line| line.sub(/#.*/, "") }.join(" ").split if File.exist?(roles_file))
+@roles = if ENV["HOMEBREW_DOTFILES_ROLES"]
+  ENV["HOMEBREW_DOTFILES_ROLES"].split
+elsif File.exist?(roles_file)
+  File.read(roles_file).lines.map { |line| line.sub(/#.*/, "") }.join(" ").split
+end
 
 def role?(name)
   @roles.nil? || @roles.include?(name)
@@ -21,12 +28,10 @@ end
 
 # --- Every machine
 brew "bash"                # Modern GNU bash (macOS ships 3.2)
-brew "bitwarden-cli"       # Bitwarden CLI (`bw`); scripts/bw-vpn.sh
 brew "coreutils"           # GNU core utilities
 brew "curl"                # URL transfer tool
 brew "git" if OS.mac?      # Version control (Linux uses the distro's)
 brew "git-lfs"             # Git extension for versioning large files
-brew "glab"                # GitLab CLI
 brew "herdr"               # Agent multiplexer; hosts every Claude session (config/herdr)
 brew "mise"                # Every other CLI tool and runtime (config/mise)
 brew "stow"                # Links config/<package> into $HOME
@@ -36,9 +41,19 @@ brew "zsh"                 # The shell
 brew "zsh-completions"     # Additional completions for zsh
 
 # --- macOS
-if OS.mac?
+brew "eza" if OS.mac?      # Modern ls replacement
+
+# --- Roles (config/mise/.config/mise/roles/ has each role's mise tools)
+
+# workstation: your own machine's apps and logins. Off on a machine that runs
+# work for you, such as an agent host, where nobody sits at the screen and git
+# has no logins of yours.
+if role?("workstation")
+  brew "bitwarden-cli"     # Bitwarden CLI (`bw`); scripts/bw-vpn.sh
+  brew "glab"              # GitLab CLI; your git's gitlab.com login (eager/10-platform.zsh)
+end
+if role?("workstation") && OS.mac?
   brew "asimov"            # Keeps build output and caches out of Time Machine, daily
-  brew "eza"               # Modern ls replacement
   brew "mas"               # Mac App Store CLI
 
   cask "font-jetbrains-mono-nerd-font"
@@ -56,7 +71,6 @@ if OS.mac?
   mas "Xcode", id: 497799835
 end
 
-# --- Roles (config/mise/.config/mise/roles/ has each role's mise tools)
 if role?("agents")
   if OS.mac?
     tap "anthropics/tap"

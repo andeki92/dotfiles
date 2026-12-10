@@ -1,0 +1,5 @@
+# workstation: your own Mac's apps (Ghostty, Zed, Karabiner, OrbStack...) and logins (glab, Git Credential Manager, bw)
+# No mise tools: the role is the Brewfile's workstation block and the
+# packages scripts/bootstrap.sh links for it. A machine that runs work for
+# you, such as an agent host, leaves it out.
+[tools]

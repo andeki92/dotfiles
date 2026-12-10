@@ -14,6 +14,10 @@ falls behind its vendor's releases when Homebrew owns it, such as a browser, is
 installed from the vendor instead and isn't listed. Developer tools and
 runtimes come from mise (config/mise), not here.
 
+On a machine where another account owns Homebrew, `scripts/bootstrap.sh`
+prints what that account should install instead of installing it (root
+README, *Homebrew another account owns*).
+
 ## Usage
 
 ```bash
