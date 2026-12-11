@@ -44,7 +44,7 @@ reviews:
           removing an export may also need an unset.
     - path: "scripts/pi-setup.sh"
       instructions: |
-        Sets Pi up on top of andeki92/pi-sandbox, pinned by PI_SANDBOX_REF. Never
+        Sets Pi up on top of andeki92/pi-sandbox's latest release. Never
         weaken the sandbox from here; policy lives in
         config/pi/.config/pi-sandbox/sandbox.toml.
     - path: "config/pi/.config/pi-sandbox/sandbox.toml"
