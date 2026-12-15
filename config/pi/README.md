@@ -57,6 +57,10 @@ so switching models is a change in oMLX, not here.
 - **Repositories:** only public ones. Private repositories, and
   `use_host_auth = true`, go in `~/.config/pi-sandbox/sandbox.local.toml`
   (untracked).
+- **`[image]`:** bakes `lefthook`, `gitleaks`, `yamllint` and `shellcheck`
+  into the guest image, so this repo's pre-commit and pre-push hooks run from
+  inside the VM. The guest's root filesystem is read-only, so they can't be
+  installed per session.
 - **`[tools]`:** covers the extensions in `packages.json`. Session and UI tools
   are allowed. The web tools are `ask`, because they run on the host outside
   the egress allowlist. Any other host tool, MCP included, is denied.
