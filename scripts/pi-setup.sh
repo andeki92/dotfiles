@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
 # Pi, sandboxed by pi-sandbox (https://github.com/andeki92/pi-sandbox), with
-# this repo's choices on top: the pinned pi-sandbox release, extra packages,
-# global AGENTS.md, prompts, codemode, and the herdr integration.
+# this repo's choices on top: extra packages, global AGENTS.md, prompts,
+# codemode, and the herdr integration.
 # The sandbox policy itself is config/pi/.config/pi-sandbox/sandbox.toml (stowed).
 # Idempotent; scripts/bootstrap.sh runs it for the agents role.
 set -euo pipefail
 
-# The pi-sandbox release this repo uses. Its tags can't be moved or deleted,
-# so this names exact code. Bump it, then re-run this script.
-PI_SANDBOX_REF="v0.2.0"
 PI_SANDBOX_REPO="https://github.com/andeki92/pi-sandbox"
 
 DOTFILES_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -42,13 +39,11 @@ move_legacy() { # old-name new-name
 move_legacy sandbox.local.toml sandbox.local.toml
 move_legacy sandbox-gh-token gh-token
 
-# 1. pi-sandbox at the pinned release
+# 1. pi-sandbox (keeps itself on its latest release via the launcher / `pi-sandbox upgrade`)
 if [[ ! -d "$PKG_DIR/.git" ]]; then
-  log "Cloning pi-sandbox $PI_SANDBOX_REF..."
+  log "Cloning pi-sandbox..."
   git clone --quiet "$PI_SANDBOX_REPO" "$PKG_DIR"
 fi
-git -C "$PKG_DIR" fetch --quiet --tags origin
-git -C "$PKG_DIR" -c advice.detachedHead=false checkout --quiet "$PI_SANDBOX_REF"
 
 # 2. Pi, the sandbox, settings and launcher; plus this repo's pinned packages
 "$PKG_DIR/bin/pi-sandbox" bootstrap --packages "$SETUP/packages.json"
@@ -87,6 +82,7 @@ else
   log "Skipped models.json: oMLX is not set up (~/.omlx/settings.json)"
 fi
 for p in "$SETUP"/prompts/*.md; do link "$p" "$AGENT_DIR/prompts/$(basename "$p")"; done
+for s in "$SETUP"/skills/*; do [[ -d "$s" ]] && link "$s" "$AGENT_DIR/skills/$(basename "$s")"; done
 
 # 4. herdr's agent-state hook
 if command -v herdr >/dev/null 2>&1; then
