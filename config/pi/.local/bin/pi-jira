@@ -140,7 +140,7 @@ function textToAdf(text) {
     }
     if (inline.length > 0) content.push({ type: "paragraph", content: inline });
   }
-  if (content.length === 0) content.push({ type: "paragraph", content: [{ type: "text", text: "" }] });
+  if (content.length === 0) content.push({ type: "paragraph", content: [] });
   return { type: "doc", version: 1, content };
 }
 
@@ -240,6 +240,49 @@ function quoteJql(value) {
   return `"${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
+/**
+ * Splits a raw --jql fragment into { filterPart, orderBy } using a quote- and
+ * parenthesis-aware scan. Fails closed on unterminated strings or unbalanced
+ * parentheses so raw JQL cannot break out of the outer project = "..." AND (...).
+ */
+function parseUserJql(raw) {
+  let quote = null;
+  let depth = 0;
+  let orderIndex = -1;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === "\\") {
+        i++; // skip escaped character
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth--;
+      if (depth < 0) die("invalid --jql: unbalanced closing parenthesis.");
+    } else if (depth === 0 && orderIndex === -1 && (ch === "o" || ch === "O")) {
+      const prev = i === 0 ? " " : raw[i - 1];
+      if (!/[A-Za-z0-9_]/.test(prev) && /^order\s+by\b/i.test(raw.slice(i))) {
+        orderIndex = i;
+      }
+    }
+  }
+
+  if (quote !== null) die("invalid --jql: unterminated string literal.");
+  if (depth !== 0) die("invalid --jql: unbalanced parentheses.");
+
+  const filterPart = (orderIndex >= 0 ? raw.slice(0, orderIndex) : raw).trim();
+  const orderBy = orderIndex >= 0 ? raw.slice(orderIndex).trim() : null;
+  return { filterPart, orderBy };
+}
+
 async function cmdList(cfg, args) {
   const { flags } = parseFlags(
     args,
@@ -262,11 +305,9 @@ async function cmdList(cfg, args) {
   }
   let orderBy = "ORDER BY updated DESC";
   if (flags["--jql"]) {
-    const raw = flags["--jql"].trim();
-    const orderMatch = /\border\s+by\b/i.exec(raw);
-    const filterPart = (orderMatch ? raw.slice(0, orderMatch.index) : raw).trim();
-    if (orderMatch) orderBy = raw.slice(orderMatch.index).trim();
-    if (filterPart) clauses.push(`(${filterPart})`);
+    const parsed = parseUserJql(flags["--jql"].trim());
+    if (parsed.orderBy) orderBy = parsed.orderBy;
+    if (parsed.filterPart) clauses.push(`(${parsed.filterPart})`);
   }
 
   const jql = `${clauses.join(" AND ")} ${orderBy}`;
@@ -279,16 +320,19 @@ async function cmdList(cfg, args) {
     }),
   });
 
-  const issues = (data.issues || []).map((i) => ({
-    key: i.key,
-    type: i.fields?.issuetype?.name || "",
-    status: i.fields?.status?.name || "",
-    priority: i.fields?.priority?.name || "",
-    assignee: i.fields?.assignee?.displayName || "Unassigned",
-    summary: i.fields?.summary || "",
-    updated: i.fields?.updated || "",
-    url: `${cfg.baseUrl}/browse/${i.key}`,
-  }));
+  const issues = (data.issues || []).map((i) => {
+    const key = assertProjectKey(i.key, cfg.project);
+    return {
+      key,
+      type: i.fields?.issuetype?.name || "",
+      status: i.fields?.status?.name || "",
+      priority: i.fields?.priority?.name || "",
+      assignee: i.fields?.assignee?.displayName || "Unassigned",
+      summary: i.fields?.summary || "",
+      updated: i.fields?.updated || "",
+      url: `${cfg.baseUrl}/browse/${key}`,
+    };
+  });
 
   if (flags["--json"]) {
     process.stdout.write(`${JSON.stringify({ project: cfg.project, jql, issues }, null, 2)}\n`);
@@ -310,6 +354,7 @@ async function cmdView(cfg, args) {
 
   const fields = "summary,status,issuetype,priority,assignee,reporter,labels,created,updated,description,comment,parent";
   const issue = await jiraFetch(cfg, `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${fields}`);
+  const verifiedKey = assertProjectKey(issue.key, cfg.project);
   const f = issue.fields || {};
   const comments = (f.comment?.comments || []).map((c) => ({
     id: c.id,
@@ -319,8 +364,8 @@ async function cmdView(cfg, args) {
   }));
 
   const out = {
-    key: issue.key,
-    url: `${cfg.baseUrl}/browse/${issue.key}`,
+    key: verifiedKey,
+    url: `${cfg.baseUrl}/browse/${verifiedKey}`,
     summary: f.summary || "",
     type: f.issuetype?.name || "",
     status: f.status?.name || "",
@@ -406,15 +451,19 @@ async function cmdComment(cfg, args) {
   if (bodyText === "-") bodyText = await readStdin();
   if (!bodyText || !bodyText.trim()) die("comment body cannot be empty.");
 
-  const created = await jiraFetch(cfg, `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, {
+  // Verify the issue has not been moved to another project before commenting.
+  const current = await jiraFetch(cfg, `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary`);
+  const verifiedKey = assertProjectKey(current.key, cfg.project);
+
+  const created = await jiraFetch(cfg, `/rest/api/3/issue/${encodeURIComponent(verifiedKey)}/comment`, {
     method: "POST",
     body: JSON.stringify({ body: textToAdf(bodyText) }),
   });
 
   const result = {
-    key,
+    key: verifiedKey,
     commentId: created.id,
-    url: `${cfg.baseUrl}/browse/${key}?focusedCommentId=${created.id}`,
+    url: `${cfg.baseUrl}/browse/${verifiedKey}?focusedCommentId=${created.id}`,
   };
   if (flags["--json"]) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
