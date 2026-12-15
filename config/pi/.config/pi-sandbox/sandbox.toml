@@ -7,6 +7,13 @@
 [vm]
 image = "pi-sandbox:latest"
 
+[image]
+# Baked into the guest image (its root filesystem is read-only, so nothing can
+# be installed in a session): what this repo's lefthook hooks run (gitleaks,
+# yamllint) and shellcheck for its scripts. lefthook and gitleaks are only in
+# Alpine's edge/testing. Changing this list rebuilds the image.
+packages = ["lefthook@edge/testing", "gitleaks@edge/testing", "yamllint", "shellcheck"]
+
 [github]
 # Public repositories only; private ones belong in sandbox.local.toml.
 allowed_repos = ["andeki92/dotfiles", "andeki92/pi-sandbox"]
