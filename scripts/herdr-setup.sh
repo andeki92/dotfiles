@@ -10,3 +10,4 @@ set -euo pipefail
 # drop.
 
 herdr plugin link "$HOME/.config/herdr/plugins/pr-status"
+herdr plugin link "$HOME/.config/herdr/plugins/switcher"
