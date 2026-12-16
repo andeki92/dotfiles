@@ -70,5 +70,10 @@ so switching models is a change in oMLX, not here.
   `comment`, `types` and `me` to that single project so credentials never
   enter the VM.
 
+The shell launchers (`config/zsh/.config/zsh/eager/47-ai.zsh`) set
+`PI_CLIPBOARD_OSC52=1` for both `pi` and `pi-unsafe`, so copying uses the
+terminal clipboard path (including through herdr) without requiring
+`wl-clipboard` or Wayland access. The outer terminal must support OSC 52.
+
 `pi-unsafe` runs Pi without the VM (`PI_SANDBOX_UNSAFE=1`) and says so in the
 footer.
