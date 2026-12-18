@@ -13,10 +13,40 @@ scripts/worktree-sweep/worktree-sweepctl mode apply  # once the reports look rig
 ```
 
 `install` writes the machine-local config
-(`~/.config/worktree-sweep/config.toml`) and a launchd job that runs at
-12:30 every day (`WORKTREE_SWEEP_HOUR` and `WORKTREE_SWEEP_MINUTE` change
-it). It starts in report mode: a run lists what it would remove and removes
-nothing. `status`, `run`, `logs` and `uninstall` do what they say.
+(`~/.config/worktree-sweep/config.toml`), copies the script to
+`~/.local/libexec/worktree-sweep/` and loads a per-user launchd job. It
+starts in report mode: a run lists what it would remove and removes nothing.
+`status`, `run` (now, through launchd), `logs` and `uninstall` do what
+they say. Re-running `install` is safe: it changes the job only when the
+plist would change, waits for a running sweep, and puts the old job back if
+the new one fails to load. `scripts/bootstrap.sh` re-runs it on machines
+where the job is installed, so a pull reaches the installed copy.
+
+## How it runs
+
+- **Schedule:** at 09:41, 12:41, 15:41 and 19:41 (`WORKTREE_SWEEP_TIMES`),
+  but it sweeps at most once per `min_interval_hours` (20). launchd folds
+  times missed in sleep into one run on wake; a time missed while the Mac is
+  off or logged out is lost, so the later slots catch that day.
+- **Its own copy:** the job runs the installed copy through a launcher named
+  `worktree-sweep` (the name Login Items shows), never the checkout, which
+  can be on another branch or mid-rebase. The launcher pins Python by minor
+  version (`/opt/homebrew/opt/python@3.X`), so a Homebrew upgrade can't
+  change the interpreter unannounced; `install` moves the pin on.
+- **Environment:** a short `PATH` with Homebrew and the system first and
+  `1st`'s folder last; background priority and low-priority I/O. It holds
+  the Mac awake (`caffeinate -w`) only while removing.
+- **Stopping:** on SIGTERM (logout, shutdown, `launchctl bootout`) it
+  finishes the removal in hand and stops; the plist gives it 60 seconds.
+- **Forge down:** when `1st` answers for no repository (no network after
+  wake), the run defers quietly and the next slot tries again. After
+  `escalate_hours` (48) without a completed run it reports a problem. A
+  forge failure in one repository is a problem at once.
+- **Knowing it works:** each run writes `status.json`, touches
+  `completed.stamp` when it completes, and leaves `attention` when it
+  needs a look. A new shell says so when no run has completed in two days or
+  `attention` is there (`config/zsh/.config/zsh/lazy/71-worktree-sweep.zsh`).
+  A run prints nothing to the job's log unless it has problems.
 
 ## When a worktree goes
 
@@ -52,7 +82,8 @@ back. A run removes at most `max_removals` (25) worktrees, then runs
 removal is logged with its branch and commit in
 `~/.local/state/worktree-sweep/log.jsonl`; the last report is
 `last-report.txt` beside it. A run with problems or refusals posts a macOS
-notification.
+notification (shown as Script Editor's, and hidden by Focus: the shell check
+is the dependable signal).
 
 ## The discard list
 

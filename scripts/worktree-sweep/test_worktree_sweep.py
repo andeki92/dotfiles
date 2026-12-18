@@ -46,8 +46,11 @@ class Sweep(unittest.TestCase):
         self.requests = self.tmp / "requests.json"
         self.requests.write_text(json.dumps({"version": 1, "requests": []}))
         self.first = self.tmp / "fake-1st"
+        # a repo whose .git holds forge-down gets a failing 1st; pr-delay slows 'pr list'
         self.first.write_text(
             "#!/bin/sh\n"
+            '[ -e .git/forge-down ] && exit 1\n'
+            f'[ -e "{self.tmp}/pr-delay" ] && [ "$1" = pr ] && sleep 5\n'
             f'if [ "$1" = pr ]; then cat "{self.requests}"; fi\n'
             "exit 0\n")
         self.first.chmod(0o755)
@@ -69,20 +72,98 @@ class Sweep(unittest.TestCase):
             self.git("commit", "-q", "-m", f"{name} {i}", cwd=wt)
         return wt
 
-    def sweep(self, *extra, idle_days=0, mode="apply", more=""):
+    def sweep(self, *extra, idle_days=0, mode="apply", more="", sync=False):
         cfg = self.tmp / "config.toml"
         cfg.write_text(f'roots = ["{self.root}"]\nmode = "{mode}"\nidle_days = {idle_days}\n'
-                       f'first = "{self.first}"\nsync = false\n{more}')
+                       f'first = "{self.first}"\nsync = {str(sync).lower()}\n{more}')
         env = dict(os.environ, XDG_STATE_HOME=str(self.state))
         p = subprocess.run([sys.executable, "-I", str(TOOL), "--config", str(cfg), *extra],
                            capture_output=True, text=True, env=env)
         return p
+
+    @property
+    def status(self):
+        return json.loads((self.state / "worktree-sweep" / "status.json").read_text())
+
+    def merged(self, name):
+        self.add(name, commits=1)
+        self.git("merge", "-q", "--ff-only", name)
+        self.publish()
 
     def listed(self):
         out = self.git("worktree", "list", "--porcelain")
         return {Path(l.split(" ", 1)[1]).name for l in out.splitlines() if l.startswith("worktree ")}
 
     # tests
+    def test_launchd_run_skips_within_interval_unless_asked(self):
+        p = self.sweep("--launchd")
+        self.assertEqual((p.returncode, p.stdout), (0, ""), p.stderr)
+        self.assertEqual(self.status["outcome"], "ok")
+        self.assertTrue((self.state / "worktree-sweep" / "completed.stamp").exists())
+        self.merged("later")
+        self.sweep("--launchd")
+        self.assertIn("later", self.listed(), "a run within min_interval_hours must skip")
+        (self.state / "worktree-sweep" / "run-now").touch()
+        self.sweep("--launchd")
+        self.assertNotIn("later", self.listed())
+        self.assertFalse((self.state / "worktree-sweep" / "run-now").exists())
+
+    def test_unreachable_forge_defers_quietly_then_escalates(self):
+        self.merged("waiting")
+        (self.repo / ".git" / "forge-down").touch()
+        p = self.sweep("--launchd", "--no-sync")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.status["outcome"], "deferred")
+        self.assertIn("waiting", self.listed())
+        self.assertFalse((self.state / "worktree-sweep" / "attention").exists())
+        # no run has completed for 50 hours: a problem now
+        st = self.status | {"completed_at": time.time() - 50 * 3600}
+        (self.state / "worktree-sweep" / "status.json").write_text(json.dumps(st))
+        p = self.sweep("--launchd", "--no-sync")
+        self.assertEqual(p.returncode, 1)
+        self.assertEqual(self.status["outcome"], "problems")
+        self.assertTrue((self.state / "worktree-sweep" / "attention").exists())
+
+    def test_one_repo_unreachable_is_a_problem_not_a_deferral(self):
+        other = self.root / "other"
+        other.mkdir()
+        sh("git", "-C", str(other), "init", "-q", "-b", "main")
+        sh("git", "-C", str(other), "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+           "commit", "-q", "--allow-empty", "-m", "base")
+        sh("git", "-C", str(other), "worktree", "add", "-q", "-b", "x", str(other / "wt"), "main")
+        (other / ".git" / "forge-down").touch()
+        self.add("fine")
+        p = self.sweep("--launchd")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertEqual(self.status["outcome"], "problems")
+
+    def test_missing_forge_cli_is_reported_not_a_crash(self):
+        self.merged("kept")
+        cfg_first, self.first = self.first, self.tmp / "no-such-1st"
+        p = self.sweep(sync=True)
+        self.first = cfg_first
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("problem: 1st sync failed", p.stdout)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertIn("kept", self.listed())
+
+    def test_sigterm_ends_the_run_cleanly(self):
+        self.merged("halfway")
+        (self.tmp / "pr-delay").touch()
+        cfg = self.tmp / "config.toml"
+        cfg.write_text(f'roots = ["{self.root}"]\nmode = "apply"\nidle_days = 0\nfirst = "{self.first}"\nsync = false\n')
+        env = dict(os.environ, XDG_STATE_HOME=str(self.state))
+        proc = subprocess.Popen([sys.executable, "-I", str(TOOL), "--config", str(cfg)],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        time.sleep(1.5)
+        started = time.time()
+        proc.terminate()
+        out, err = proc.communicate(timeout=10)
+        self.assertLess(time.time() - started, 4, "it must not wait for the slow call")
+        self.assertEqual(proc.returncode, 143, err)
+        self.assertEqual(self.status["outcome"], "stopped")
+        self.assertIn("halfway", self.listed())
+
     def test_merged_is_removed_and_branch_kept(self):
         wt = self.add("merged", commits=1)
         self.git("merge", "-q", "--ff-only", "merged")

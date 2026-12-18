@@ -121,7 +121,8 @@ the ones whose work is merged and idle, once a day, from a launchd job, and
 keeps any it cannot prove finished
 ([its README](scripts/worktree-sweep/README.md)). Install it per machine with
 `scripts/worktree-sweep/worktree-sweepctl install --root <dir>`; it starts in
-report mode.
+report mode, and bootstrap keeps its installed copy current. A new shell
+says when it has stopped completing runs.
 
 ## Portability rules
 

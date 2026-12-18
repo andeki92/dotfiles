@@ -21,7 +21,13 @@ Checks, in order (README.md says why each one exists):
   idle     no git activity for idle_days
 
 Usage:
-  worktree_sweep.py [--apply] [--config PATH] [--no-sync] [--json]
+  worktree_sweep.py [--apply] [--config PATH] [--no-sync] [--json] [--notify] [--launchd]
+
+--launchd is the scheduled run. It skips when a run completed within
+min_interval_hours (unless 'worktree-sweepctl run' left a run-now file),
+defers quietly while the forge answers for no repository (until
+escalate_hours), and prints nothing; status.json, completed.stamp and
+attention in the state folder say how it went.
 """
 from __future__ import annotations
 
@@ -32,6 +38,7 @@ import fnmatch
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tarfile
@@ -63,6 +70,10 @@ DEFAULTS = {
         ".claude/settings.local.json", "*.localhost.pem", "*.localhost-key.pem",
     ],
     "keep_markers": [".specs"],
+    # --launchd: a scheduled run is skipped when one completed this recently...
+    "min_interval_hours": 20,
+    # ...and an unreachable forge defers it quietly until this long has passed.
+    "escalate_hours": 48,
 }
 
 SKIP_DIRS = {".git", "node_modules", "target", ".build", "DerivedData", ".venv", ".claude", "worktrees"}
@@ -75,7 +86,14 @@ class Refuse(Exception):
 
 
 def run(args: list[str], cwd: Path | None = None, timeout: int = 120) -> subprocess.CompletedProcess:
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    """Run a command. A timeout or a missing program comes back as a failed
+    result, never an exception, so one hung call cannot end the run unreported."""
+    try:
+        return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", f"{args[0]} timed out after {timeout}s")
+    except OSError as e:
+        return subprocess.CompletedProcess(args, 127, "", f"{args[0]}: {e}")
 
 
 def git(where: Path, *args: str) -> subprocess.CompletedProcess:
@@ -337,7 +355,8 @@ def judge(repo: Path, rec: dict, cfg: dict, cwds: list[str], requests: set[str] 
 
 def notify(message: str) -> None:
     run(["osascript", "-e", "on run argv", "-e",
-         'display notification (item 1 of argv) with title "worktree-sweep"', "-e", "end run", message])
+         'display notification (item 1 of argv) with title "worktree-sweep"', "-e", "end run", message],
+        timeout=15)
 
 
 def archive(v: Verdict) -> Path:
@@ -352,45 +371,52 @@ def archive(v: Verdict) -> Path:
     return out
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Remove finished git worktrees.")
-    ap.add_argument("--apply", action="store_true", help="remove; otherwise the config's mode decides")
-    ap.add_argument("--config", type=Path, default=CONFIG)
-    ap.add_argument("--no-sync", action="store_true", help="skip '1st sync' before judging")
-    ap.add_argument("--json", action="store_true", help="print the verdicts as JSON")
-    ap.add_argument("--notify", action="store_true", help="post a macOS notification when a run needs attention")
-    args = ap.parse_args()
+def write_private(path: Path, text: str) -> None:
+    """Replace a file in one step, readable by this user only."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
 
-    cfg = load_config(args.config)
-    apply = args.apply or cfg["mode"] == "apply"
-    if not cfg["roots"]:
-        print(f"worktree-sweep: no roots in {args.config}", file=sys.stderr)
-        return 2
 
-    STATE.mkdir(parents=True, exist_ok=True)
-    lock = (STATE / "run.lock").open("w")
+def rotate(path: Path, max_bytes: int) -> None:
+    """Keep one older generation of a log that has grown past max_bytes."""
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        print("worktree-sweep: another run is in progress", file=sys.stderr)
-        return 1
+        if path.stat().st_size > max_bytes:
+            os.replace(path, path.with_name(path.name + ".1"))
+    except FileNotFoundError:
+        pass
 
-    log = (STATE / "log.jsonl").open("a")
 
-    def record(**kv) -> None:
-        kv["at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-        log.write(json.dumps(kv, default=str) + "\n")
-        log.flush()
-
+def read_status() -> dict:
     try:
-        cwds = live_cwds()
-    except Refuse as e:
-        print(f"worktree-sweep: {e}; nothing judged", file=sys.stderr)
-        record(event="refused", why=str(e))
-        return 1
+        doc = json.loads((STATE / "status.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
 
+
+def hours_since(stamp) -> float | None:
+    return (time.time() - stamp) / 3600 if isinstance(stamp, (int, float)) else None
+
+
+def hold_awake() -> None:
+    """Keep the Mac from idle sleep until this process exits (no effect in dark wake)."""
+    if os.path.exists("/usr/bin/caffeinate"):
+        try:
+            os.posix_spawn("/usr/bin/caffeinate", ["caffeinate", "-i", "-w", str(os.getpid())], os.environ)
+        except OSError:
+            pass
+
+
+def sweep(cfg: dict, apply: bool, args, record, out: dict) -> None:
+    """Judge every worktree and, in apply mode, remove the finished ones.
+    Fills out as it goes, so a run stopped partway still reports what it did."""
+    lines, problems = out["lines"], out["problems"]
+    cwds = live_cwds()
     verdicts: list[Verdict] = []
-    problems: list[str] = []
+    with_worktrees = forge_down = 0
     for repo in find_repos(cfg["roots"], cfg["scan_depth"]):
         try:
             recs = list_worktrees(repo)
@@ -399,6 +425,7 @@ def main() -> int:
             continue
         if not recs:
             continue
+        with_worktrees += 1
         if cfg["sync"] and not args.no_sync:
             s = run([cfg["first"], "sync"], cwd=repo)
             if s.returncode != 0:
@@ -406,17 +433,22 @@ def main() -> int:
         default = default_ref(repo)
         requests = open_request_branches(repo, cfg["first"])
         if requests is None:
+            forge_down += 1
             problems.append(f"cannot list open requests in {repo}; kept its worktrees")
         for rec in recs:
             try:
                 verdicts.append(judge(repo, rec, cfg, cwds, requests, default))
+            except Stopped:
+                raise
             except Exception as e:  # any surprise keeps the worktree
                 v = Verdict(repo, Path(rec.get("worktree", "?")), "?")
                 v.keep(f"error while judging: {e}")
                 verdicts.append(v)
+    out["verdicts"] = verdicts
+    out["forge_down"] = with_worktrees > 0 and forge_down == with_worktrees
 
-    removed, refused = 0, 0
-    lines = [f"worktree-sweep {'apply' if apply else 'report'} {time.strftime('%Y-%m-%d %H:%M')}"]
+    if apply and not out["forge_down"] and any(v.remove for v in verdicts):
+        hold_awake()
     for v in sorted(verdicts, key=lambda x: (str(x.repo), str(x.worktree))):
         if not v.remove:
             lines.append(f"keep    {v.worktree}  [{v.branch}]  " + "; ".join(v.reasons))
@@ -425,29 +457,17 @@ def main() -> int:
             extra = f", archive {len(v.to_archive)} ignored path(s)" if v.to_archive else ""
             lines.append(f"remove  {v.worktree}  [{v.branch}]  {v.done}, idle {v.idle_days}d{extra}")
             continue
-        if removed >= cfg["max_removals"]:
+        if out["removed"] >= cfg["max_removals"]:
             lines.append(f"later   {v.worktree}  [{v.branch}]  over this run's cap of {cfg['max_removals']}")
             continue
-        saved = None
-        if v.to_archive:
-            try:
-                saved = archive(v)
-            except OSError as e:
-                lines.append(f"keep    {v.worktree}  [{v.branch}]  archiving failed: {e}")
-                continue
-        if v.stale_lock:
-            u = git(v.repo, "worktree", "unlock", str(v.worktree))
-            if u.returncode != 0:
-                lines.append(f"keep    {v.worktree}  [{v.branch}]  unlock failed: {u.stderr.strip()}")
-                continue
-        r = git(v.repo, "worktree", "remove", str(v.worktree))
-        ok = r.returncode == 0
-        removed += ok
-        refused += not ok
-        record(event="removed" if ok else "refused", repo=v.repo, worktree=v.worktree, branch=v.branch,
-               head=v.head, done=v.done, archive=saved, why=None if ok else r.stderr.strip())
-        lines.append(("removed " if ok else "refused ") + f"{v.worktree}  [{v.branch}]  head {v.head[:12]}"
-                     + (f", archived to {saved}" if saved else "") + ("" if ok else f": {r.stderr.strip()}"))
+        # A stop request waits for the removal in hand, then ends the run.
+        _stop["critical"] = True
+        try:
+            remove_one(v, record, out)
+        finally:
+            _stop["critical"] = False
+        if _stop["requested"]:
+            raise Stopped()
 
     if apply:
         gone = {v.repo for v in verdicts if v.reasons and v.reasons[0].startswith("directory is gone")}
@@ -455,22 +475,152 @@ def main() -> int:
             p = git(repo, "worktree", "prune", "-v")
             record(event="pruned", repo=repo, entries=p.stderr.strip().splitlines(), ok=p.returncode == 0)
 
+
+def remove_one(v: Verdict, record, out: dict) -> None:
+    lines = out["lines"]
+    saved = None
+    if v.to_archive:
+        try:
+            saved = archive(v)
+        except OSError as e:
+            lines.append(f"keep    {v.worktree}  [{v.branch}]  archiving failed: {e}")
+            return
+    if v.stale_lock:
+        u = git(v.repo, "worktree", "unlock", str(v.worktree))
+        if u.returncode != 0:
+            lines.append(f"keep    {v.worktree}  [{v.branch}]  unlock failed: {u.stderr.strip()}")
+            return
+    r = git(v.repo, "worktree", "remove", str(v.worktree))
+    ok = r.returncode == 0
+    out["removed" if ok else "refused"] += 1
+    record(event="removed" if ok else "refused", repo=v.repo, worktree=v.worktree, branch=v.branch,
+           head=v.head, done=v.done, archive=saved, why=None if ok else r.stderr.strip())
+    lines.append(("removed " if ok else "refused ") + f"{v.worktree}  [{v.branch}]  head {v.head[:12]}"
+                 + (f", archived to {saved}" if saved else "") + ("" if ok else f": {r.stderr.strip()}"))
+
+
+class Stopped(Exception):
+    """A SIGTERM (launchd stopping the job, logout, shutdown) ended the run."""
+
+
+_stop = {"requested": False, "critical": False}
+
+
+def _on_term(signum, frame) -> None:
+    _stop["requested"] = True
+    if not _stop["critical"]:
+        raise Stopped()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Remove finished git worktrees.")
+    ap.add_argument("--apply", action="store_true", help="remove; otherwise the config's mode decides")
+    ap.add_argument("--config", type=Path, default=CONFIG)
+    ap.add_argument("--no-sync", action="store_true", help="skip '1st sync' before judging")
+    ap.add_argument("--json", action="store_true", help="print the verdicts as JSON")
+    ap.add_argument("--notify", action="store_true", help="post a macOS notification when a run needs attention")
+    ap.add_argument("--launchd", action="store_true",
+                    help="the scheduled run: skip when a run completed within min_interval_hours, "
+                         "defer quietly while the forge is unreachable, print nothing")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    apply = args.apply or cfg["mode"] == "apply"
+    if not cfg["roots"]:
+        print(f"worktree-sweep: no roots in {args.config}", file=sys.stderr)
+        return 2
+
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = (STATE / "run.lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("worktree-sweep: another run is in progress", file=sys.stderr)
+        return 1
+
+    prior = read_status()
+    run_now = STATE / "run-now"  # written by 'worktree-sweepctl run' to skip the interval
+    forced = run_now.exists()
+    run_now.unlink(missing_ok=True)
+    if args.launchd and not forced:
+        since = hours_since(prior.get("completed_at"))
+        if since is not None and since < cfg["min_interval_hours"]:
+            return 0
+
+    rotate(STATE / "log.jsonl", 5 << 20)
+    log = os.fdopen(os.open(STATE / "log.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a")
+
+    def record(**kv) -> None:
+        kv["at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        log.write(json.dumps(kv, default=str) + "\n")
+        log.flush()
+
+    signal.signal(signal.SIGTERM, _on_term)
+    header = f"worktree-sweep {'apply' if apply else 'report'} {time.strftime('%Y-%m-%d %H:%M')}"
+    out = {"lines": [header], "problems": [], "verdicts": [], "removed": 0, "refused": 0, "forge_down": False}
+    outcome = None
+    try:
+        sweep(cfg, apply, args, record, out)
+    except Refuse as e:
+        outcome = "refused"
+        out["problems"].append(f"{e}; nothing judged")
+    except Stopped:
+        outcome = "stopped"
+        out["lines"].append("stopped: the run was asked to end (SIGTERM); nothing more removed")
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+    problems, verdicts, removed, refused = out["problems"], out["verdicts"], out["removed"], out["refused"]
+    now = time.time()
+    if outcome is None and out["forge_down"] and args.launchd:
+        stale = hours_since(prior.get("completed_at"))
+        if stale is None or stale < cfg["escalate_hours"]:
+            outcome = "deferred"
+            out["lines"].append("deferred: the forge did not answer for any repository; the next slot tries again")
+        else:
+            problems.append(f"the forge has not answered for {stale:.0f} hours; no run has completed since")
+    if outcome is None:
+        outcome = "problems" if problems or refused else "ok"
+
     keep_n = sum(1 for v in verdicts if not v.remove)
+    lines = out["lines"]
     lines.append(f"{len(verdicts)} worktrees: {keep_n} kept, "
                  + (f"{removed} removed, {refused} refused" if apply else f"{len(verdicts) - keep_n} to remove"))
     lines += [f"problem: {p}" for p in problems]
     report = "\n".join(lines) + "\n"
-    (STATE / "last-report.txt").write_text(report)
-    record(event="run", mode="apply" if apply else "report", worktrees=len(verdicts), kept=keep_n,
-           removed=removed, refused=refused, problems=problems)
+    write_private(STATE / "last-report.txt", report)
+
+    completed = outcome in ("ok", "problems")
+    status = {
+        "version": 1,
+        "code": os.environ.get("WORKTREE_SWEEP_VERSION", "checkout"),
+        "outcome": outcome,
+        "mode": "apply" if apply else "report",
+        "run_at": now,
+        "completed_at": now if completed else prior.get("completed_at"),
+        "worktrees": len(verdicts), "kept": keep_n, "removed": removed, "refused": refused,
+        "problems": problems,
+    }
+    write_private(STATE / "status.json", json.dumps(status, indent=1) + "\n")
+    if completed:
+        (STATE / "completed.stamp").touch()
+    attention = STATE / "attention"
+    if outcome in ("problems", "refused"):
+        write_private(attention, report)
+    elif outcome == "ok":
+        attention.unlink(missing_ok=True)
+    record(event="run", outcome=outcome, mode=status["mode"], code=status["code"], worktrees=len(verdicts),
+           kept=keep_n, removed=removed, refused=refused, problems=problems)
+
     if args.json:
         print(json.dumps([v.__dict__ | {"remove": v.remove} for v in verdicts], default=str, indent=1))
-    else:
+    elif not args.launchd:
         sys.stdout.write(report)
-    if args.notify and (problems or refused):
+    elif outcome in ("problems", "refused"):
+        print(f"worktree-sweep {outcome}: " + "; ".join(problems), file=sys.stderr)
+    if args.notify and outcome in ("problems", "refused"):
         notify(f"worktree-sweep needs a look: {len(problems)} problem(s), {refused} refused. "
                f"See {STATE / 'last-report.txt'}")
-    return 1 if problems or refused else 0
+    return {"ok": 0, "deferred": 0, "stopped": 143}.get(outcome, 1)
 
 
 if __name__ == "__main__":
