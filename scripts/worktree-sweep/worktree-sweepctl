@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+#
+# worktree-sweepctl: install, run and inspect the daily launchd job that
+# removes finished git worktrees (README.md in this directory).
+#
+# Usage:
+#   ./worktree-sweepctl install --root DIR [--root DIR ...]   # config + launchd job, report mode
+#   ./worktree-sweepctl uninstall     # unload and remove the job (config and logs stay)
+#   ./worktree-sweepctl status        # is it loaded, which mode, when it last ran
+#   ./worktree-sweepctl run           # run the job now through launchd
+#   ./worktree-sweepctl report        # print the last run's report
+#   ./worktree-sweepctl mode report|apply
+#   ./worktree-sweepctl logs          # tail the job's log
+
+set -euo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SWEEP="$SELF_DIR/worktree_sweep.py"
+
+LABEL="local.worktree-sweep"
+PLIST_PATH="$HOME/Library/LaunchAgents/${LABEL}.plist"
+LOG_PATH="$HOME/Library/Logs/${LABEL}.log"
+CONFIG_PATH="${XDG_CONFIG_HOME:-$HOME/.config}/worktree-sweep/config.toml"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/worktree-sweep"
+DOMAIN="gui/$(id -u)"
+
+# Once a day, at a time the Mac is usually awake. launchd runs a missed
+# calendar job on the next wake (not after the Mac was off).
+HOUR="${WORKTREE_SWEEP_HOUR:-12}"
+MINUTE="${WORKTREE_SWEEP_MINUTE:-30}"
+
+# launchd reads no shell rc files: git, lsof and 1st must be on this PATH.
+LAUNCHD_PATH="$HOME/.cargo/bin:$HOME/.local/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+usage() {
+  sed -n '6,13p' "$0" | sed 's/^# //' >&2
+  exit 1
+}
+
+die() {
+  echo "worktree-sweepctl: $*" >&2
+  exit 1
+}
+
+# A python3 new enough for tomllib (3.11), found once at install and pinned in
+# the plist, which is machine-local. Homebrew's path comes first: it survives
+# upgrades, where a version manager's path names the version.
+find_python() {
+  local candidate
+  for candidate in /opt/homebrew/bin/python3 /usr/local/bin/python3 "$(command -v python3 || true)"; do
+    [[ -n "$candidate" && -x "$candidate" ]] || continue
+    if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+xml_escape() {
+  local s="$1"
+  s="${s//&/&amp;}"
+  s="${s//</&lt;}"
+  s="${s//>/&gt;}"
+  printf '%s' "$s"
+}
+
+toml_string() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '"%s"' "$s"
+}
+
+write_config() {
+  local roots=("$@") line="" root
+  [[ ${#roots[@]} -gt 0 ]] || die "install needs at least one --root DIR"
+  for root in "${roots[@]}"; do
+    [[ -d "$root" ]] || die "not a directory: $root"
+    root="$(cd "$root" && pwd -P)"
+    line+="${line:+, }$(toml_string "$root")"
+  done
+  mkdir -p "$(dirname "$CONFIG_PATH")"
+  cat >"$CONFIG_PATH" <<CONFIG
+# worktree-sweep's machine-local settings (scripts/worktree-sweep/README.md).
+# The folders scanned for git repositories and their worktrees:
+roots = [$line]
+# "report" lists what a run would remove; "apply" removes it.
+mode = "report"
+# Further keys and their defaults: idle_days = 3, max_removals = 25,
+# scan_depth = 4, archive_max_mb = 100, discard = [...], keep_markers = [".specs"].
+CONFIG
+  echo "wrote $CONFIG_PATH"
+}
+
+write_plist() {
+  local python="$1"
+  mkdir -p "$(dirname "$PLIST_PATH")" "$(dirname "$LOG_PATH")"
+  cat >"$PLIST_PATH" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>${LABEL}</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/caffeinate</string>
+        <string>-i</string>
+        <string>$(xml_escape "$python")</string>
+        <string>-I</string>
+        <string>$(xml_escape "$SWEEP")</string>
+        <string>--notify</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>$(xml_escape "$LAUNCHD_PATH")</string>
+    </dict>
+
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>${HOUR}</integer>
+        <key>Minute</key>
+        <integer>${MINUTE}</integer>
+    </dict>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>LowPriorityIO</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>$(xml_escape "$LOG_PATH")</string>
+    <key>StandardErrorPath</key>
+    <string>$(xml_escape "$LOG_PATH")</string>
+</dict>
+</plist>
+PLIST
+  plutil -lint "$PLIST_PATH" >/dev/null
+}
+
+cmd_install() {
+  local roots=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --root) [[ $# -ge 2 ]] || die "--root needs a directory"; roots+=("$2"); shift 2 ;;
+      *) die "unknown argument: $1" ;;
+    esac
+  done
+  [[ -f "$SWEEP" ]] || die "can't find $SWEEP"
+  local python
+  python="$(find_python)" || die "no python3 >= 3.11 found"
+  if [[ ${#roots[@]} -gt 0 ]]; then
+    write_config "${roots[@]}"
+  elif [[ ! -f "$CONFIG_PATH" ]]; then
+    die "no config yet: pass --root DIR (one or more)"
+  fi
+  write_plist "$python"
+  launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
+  launchctl bootstrap "$DOMAIN" "$PLIST_PATH"
+  launchctl enable "$DOMAIN/$LABEL"
+  echo "installed: $LABEL, daily at $(printf '%02d:%02d' "$HOUR" "$MINUTE"), python $python"
+  echo "mode: $(mode_now)   (change with: $(basename "$0") mode apply)"
+}
+
+cmd_uninstall() {
+  launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
+  rm -f -- "$PLIST_PATH"
+  echo "unloaded and removed $LABEL; $CONFIG_PATH and $STATE_DIR stay"
+}
+
+mode_now() {
+  [[ -f "$CONFIG_PATH" ]] || { echo "(no config)"; return; }
+  grep -E '^mode *= *"' "$CONFIG_PATH" | head -1 | sed -E 's/^mode *= *"([a-z]+)".*/\1/'
+}
+
+cmd_status() {
+  if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+    launchctl print "$DOMAIN/$LABEL" | grep -E "state =|last exit code" || true
+  else
+    echo "$LABEL is not loaded"
+  fi
+  echo "mode: $(mode_now)"
+  if [[ -f "$STATE_DIR/last-report.txt" ]]; then
+    echo "last run: $(head -1 "$STATE_DIR/last-report.txt")"
+  fi
+}
+
+cmd_run() {
+  launchctl kickstart "$DOMAIN/$LABEL" >/dev/null || die "$LABEL is not loaded; run install first"
+  echo "started; see: $(basename "$0") report"
+}
+
+cmd_report() {
+  [[ -f "$STATE_DIR/last-report.txt" ]] || die "no run yet"
+  cat "$STATE_DIR/last-report.txt"
+}
+
+cmd_mode() {
+  local want="${1:-}"
+  [[ "$want" == report || "$want" == apply ]] || die "mode is report or apply"
+  [[ -f "$CONFIG_PATH" ]] || die "no config yet: run install --root DIR"
+  local tmp
+  tmp="$(mktemp "$CONFIG_PATH.XXXXXX")"
+  sed -E "s/^mode *= *\"[a-z]+\"/mode = \"$want\"/" "$CONFIG_PATH" >"$tmp"
+  mv -- "$tmp" "$CONFIG_PATH"
+  echo "mode: $(mode_now)"
+}
+
+cmd_logs() {
+  touch "$LOG_PATH"
+  tail -f "$LOG_PATH"
+}
+
+case "${1:-}" in
+  install)   shift; cmd_install "$@" ;;
+  uninstall) cmd_uninstall ;;
+  status)    cmd_status ;;
+  run)       cmd_run ;;
+  report)    cmd_report ;;
+  mode)      shift; cmd_mode "$@" ;;
+  logs)      cmd_logs ;;
+  *)         usage ;;
+esac
