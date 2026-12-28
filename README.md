@@ -114,6 +114,16 @@ when an incoming commit touches a changed file. Every few days a new shell
 reminds you of whichever is due. Claude Code updates itself, as does
 pi-sandbox from its launcher; `pi update` takes Pi to a new release.
 
+## Finished worktrees
+
+Coding agents leave git worktrees behind. `scripts/worktree-sweep/` removes
+the ones whose work is merged and idle, once a day, from a launchd job, and
+keeps any it cannot prove finished
+([its README](scripts/worktree-sweep/README.md)). Install it per machine with
+`scripts/worktree-sweep/worktree-sweepctl install --root <dir>`; it starts in
+report mode, and bootstrap keeps its installed copy current. A new shell
+says when it has stopped completing runs.
+
 ## Portability rules
 
 - **No machine's paths in a tracked file.** Use `$HOME` or `~`. Whatever really
@@ -137,7 +147,8 @@ pi-sandbox from its launcher; `pi update` takes Pi to a new release.
 │   ├── roles.sh          # this machine's roles
 │   ├── post-stow.sh      # platform git config and identities
 │   ├── installers.sh     # CLIs with their own installers (Claude Code, hf)
-│   └── *-setup.sh, pi-*  # per-role setup, run by bootstrap.sh
+│   ├── *-setup.sh, pi-*  # per-role setup, run by bootstrap.sh
+│   └── worktree-sweep/   # daily removal of finished git worktrees
 ├── CONTEXT.md            # vocabulary for people and agents
 └── docs/
 ```

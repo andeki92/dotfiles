@@ -1,0 +1,417 @@
+#!/usr/bin/env bash
+#
+# worktree-sweepctl: install, run and inspect the launchd job that removes
+# finished git worktrees (README.md in this directory).
+#
+# Usage:
+#   ./worktree-sweepctl install [--root DIR ...]  # copy the script, set roots (in report mode), load the job
+#   ./worktree-sweepctl uninstall     # unload and remove the job and its copy (config, logs stay)
+#   ./worktree-sweepctl status        # loaded or not, mode, how the last runs went
+#   ./worktree-sweepctl run           # run now through launchd, skipping the once-a-day gate
+#   ./worktree-sweepctl report        # print the last run's report
+#   ./worktree-sweepctl mode report|apply
+#   ./worktree-sweepctl logs          # tail the job's stdout and stderr
+
+set -euo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SOURCE="$SELF_DIR/worktree_sweep.py"
+
+LABEL="local.worktree-sweep"
+PLIST_PATH="$HOME/Library/LaunchAgents/${LABEL}.plist"
+LOG_PATH="$HOME/Library/Logs/${LABEL}.log"
+
+# A folder the job runs with. An installed job's own answer comes first, so
+# 'mode report' from a shell with other XDG variables still edits the config
+# the job reads.
+job_dir() {
+  local dir=""
+  [[ -f "$PLIST_PATH" ]] && dir="$(plutil -extract "EnvironmentVariables.$1" raw -o - "$PLIST_PATH" 2>/dev/null)" || dir=""
+  echo "${dir:-$2}"
+}
+CONFIG_HOME="$(job_dir XDG_CONFIG_HOME "${XDG_CONFIG_HOME:-$HOME/.config}")"
+STATE_HOME="$(job_dir XDG_STATE_HOME "${XDG_STATE_HOME:-$HOME/.local/state}")"
+CONFIG_PATH="$CONFIG_HOME/worktree-sweep/config.toml"
+STATE_DIR="$STATE_HOME/worktree-sweep"
+# The job runs this installed copy, never the checkout: a checkout can be on
+# another branch, mid-rebase or holding uncommitted edits when the timer fires.
+LIBEXEC="$HOME/.local/libexec/worktree-sweep"
+INSTALLED="$LIBEXEC/worktree_sweep.py"
+# The launcher's name is what Login Items shows for the job.
+LAUNCHER="$LIBEXEC/worktree-sweep"
+DOMAIN="gui/$(id -u)"
+
+# Four chances a day. launchd folds runs missed in sleep into one on wake, but
+# a time passed while the Mac is off or logged out is lost, so later slots
+# cover it; the script itself sweeps at most once per min_interval_hours (20).
+# Odd minutes stay clear of the jobs that start on the hour.
+TIMES="${WORKTREE_SWEEP_TIMES:-09:41 12:41 15:41 19:41}"
+
+usage() {
+  sed -n '6,14p' "$0" | sed 's/^# //' >&2
+  exit 1
+}
+
+die() {
+  echo "worktree-sweepctl: $*" >&2
+  exit 1
+}
+
+# The Python the job runs, pinned to its minor version: /opt/homebrew/bin/python3
+# moves to a new one on 'brew upgrade', and a deletion tool's interpreter
+# should not change unannounced. Re-running install (bootstrap.sh does it)
+# moves the pin on; if the pinned Python goes away, runs fail and the shell's
+# staleness check (config/zsh lazy/71-worktree-sweep.zsh) says so.
+find_python() {
+  local base ver candidate
+  for base in /opt/homebrew/bin/python3 /usr/local/bin/python3 "$(command -v python3 || true)"; do
+    [[ -n "$base" && -x "$base" ]] || continue
+    ver="$("$base" -c 'import sys; v = sys.version_info; print(f"{v[0]}.{v[1]}" if v >= (3, 11) else "")' 2>/dev/null)" || continue
+    [[ -n "$ver" ]] || continue
+    candidate="${base%/bin/python3}/opt/python@$ver/bin/python$ver"
+    if [[ -x "$candidate" ]]; then
+      echo "$candidate"
+    else
+      "$base" -c 'import os, sys; print(os.path.realpath(sys.executable))'
+    fi
+    return 0
+  done
+  return 1
+}
+
+# A short PATH, system and Homebrew first: launchd reads no shell rc files,
+# and folders this account can write should not decide which git a deletion
+# tool runs. 1st's own folder comes last.
+job_path() {
+  local path="/usr/bin:/bin:/usr/sbin:/sbin" dir first
+  for dir in /usr/local/bin /opt/homebrew/bin; do
+    [[ -d "$dir" ]] && path="$dir:$path"
+  done
+  first="$(command -v 1st || true)"
+  if [[ -n "$first" && ":$path:" != *":$(dirname "$first"):"* ]]; then
+    path="$path:$(dirname "$first")"
+  fi
+  echo "$path"
+}
+
+code_version() {
+  local sha
+  sha="$(git -C "$SELF_DIR" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+  if ! git -C "$SELF_DIR" diff --quiet HEAD -- worktree_sweep.py 2>/dev/null; then
+    sha+="-dirty"
+  fi
+  echo "$sha"
+}
+
+xml_escape() {
+  local s="$1"
+  # bash 5.2 reads & in a replacement as the matched text; macOS's 3.2 doesn't
+  shopt -u patsub_replacement 2>/dev/null || true
+  s="${s//&/&amp;}"
+  s="${s//</&lt;}"
+  s="${s//>/&gt;}"
+  printf '%s' "$s"
+}
+
+# Read or change the config with the script that runs on it, so both parse it
+# the same way: --show-mode, --set-mode MODE, --set-roots DIR...
+config_tool() {
+  local python
+  python="$(find_python)" || die "no python3 >= 3.11 found"
+  "$python" -I "$SOURCE" --config "$CONFIG_PATH" "$@"
+}
+
+# Copy the script and write the launcher, each replaced in one step, so a run
+# that starts meanwhile sees the old files or the new ones. Each step returns
+# its failure: 'set -e' is off in a function whose caller checks it.
+install_code() {
+  local python="$1" version="$2" tmp
+  mkdir -p "$LIBEXEC" && chmod 700 "$LIBEXEC" || return 1
+  tmp="$(mktemp "$LIBEXEC/.install.XXXXXX")" || return 1
+  cp -- "$SOURCE" "$tmp" && chmod 600 "$tmp" && mv -f -- "$tmp" "$INSTALLED" || return 1
+  tmp="$(mktemp "$LIBEXEC/.install.XXXXXX")" || return 1
+  cat >"$tmp" <<LAUNCH || return 1
+#!/bin/bash
+# worktree-sweep's launchd entry point, written by worktree-sweepctl install.
+# Code $version; Python pinned by version (worktree-sweepctl, find_python).
+log=$(printf %q "$LOG_PATH")
+if [[ -f "\$log" ]] && (( \$(stat -f %z "\$log") > 1048576 )); then mv -f -- "\$log" "\$log.1"; fi
+python=$(printf %q "$python")
+[[ -x "\$python" ]] || { echo "worktree-sweep: \$python is gone; run worktree-sweepctl install" >&2; exit 127; }
+export WORKTREE_SWEEP_VERSION=$(printf %q "$version")
+exec "\$python" -I $(printf %q "$INSTALLED") "\$@"
+LAUNCH
+  chmod 700 "$tmp" && mv -f -- "$tmp" "$LAUNCHER"
+}
+
+calendar_entries() {
+  local t h m
+  for t in $TIMES; do
+    [[ "$t" =~ ^([0-9]{1,2}):([0-9]{2})$ ]] || die "bad time in WORKTREE_SWEEP_TIMES: $t (want HH:MM)"
+    h=$((10#${BASH_REMATCH[1]}))
+    m=$((10#${BASH_REMATCH[2]}))
+    (( h < 24 && m < 60 )) || die "bad time in WORKTREE_SWEEP_TIMES: $t"
+    printf '        <dict>\n            <key>Hour</key>\n            <integer>%d</integer>\n' "$h"
+    printf '            <key>Minute</key>\n            <integer>%d</integer>\n        </dict>\n' "$m"
+  done
+}
+
+write_plist() {
+  local out="$1"
+  cat >"$out" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>${LABEL}</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>$(xml_escape "$LAUNCHER")</string>
+        <string>--launchd</string>
+        <string>--notify</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>$(xml_escape "$(job_path)")</string>
+        <key>LANG</key>
+        <string>en_US.UTF-8</string>
+        <key>XDG_CONFIG_HOME</key>
+        <string>$(xml_escape "$CONFIG_HOME")</string>
+        <key>XDG_STATE_HOME</key>
+        <string>$(xml_escape "$STATE_HOME")</string>
+    </dict>
+    <key>WorkingDirectory</key>
+    <string>$(xml_escape "$STATE_DIR")</string>
+
+    <key>StartCalendarInterval</key>
+    <array>
+$(calendar_entries)
+    </array>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>LowPriorityIO</key>
+    <true/>
+    <key>LowPriorityBackgroundIO</key>
+    <true/>
+    <!-- seconds between SIGTERM and SIGKILL (default 5): a removal in hand finishes -->
+    <key>ExitTimeOut</key>
+    <integer>60</integer>
+
+    <key>StandardOutPath</key>
+    <string>$(xml_escape "$LOG_PATH")</string>
+    <key>StandardErrorPath</key>
+    <string>$(xml_escape "$LOG_PATH")</string>
+</dict>
+</plist>
+PLIST
+}
+
+loaded() { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+
+# Busy in any state but "not running": launchd shows a job it is still starting
+# as xpcproxy or spawn scheduled. The job's own state is the first one printed.
+running() {
+  local out state='state = ([a-z ]+)'
+  out="$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null)" || return 1
+  [[ "$out" =~ $state && "${BASH_REMATCH[1]}" != "not running" ]]
+}
+
+wait_idle() {
+  local i
+  for ((i = 0; i < 120; i++)); do
+    running || return 0
+    sleep 1
+  done
+  die "a sweep has been running for 2 minutes; try again when it ends"
+}
+
+bootout() {
+  loaded || return 0
+  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  local i
+  for ((i = 0; i < 20; i++)); do
+    loaded || return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+unload() { bootout || die "launchd did not unload $LABEL"; }
+
+# What a job is made of, kept aside until the new one has loaded.
+JOB_FILES=("$INSTALLED" "$LAUNCHER" "$PLIST_PATH")
+
+# Swap the code and the plist: enable before bootstrap (a disabled label
+# refuses to load), and check that launchd has the job.
+swap_job() {
+  local new="$1" python="$2" version="$3"
+  install_code "$python" "$version" || return 1
+  mv -f -- "$new" "$PLIST_PATH" || return 1
+  launchctl enable "$DOMAIN/$LABEL" || return 1
+  launchctl bootstrap "$DOMAIN" "$PLIST_PATH" || return 1
+  loaded
+}
+
+# Swap the job, and put the previous one back, code and plist, if that fails.
+reload() {
+  local work="$1" f had=0
+  shift
+  wait_idle
+  mkdir "$work/previous"
+  for f in "${JOB_FILES[@]}"; do
+    if [[ -f "$f" ]]; then cp -p -- "$f" "$work/previous/"; fi
+  done
+  [[ -f "$PLIST_PATH" ]] && had=1
+  unload
+  swap_job "$work/job.plist" "$@" && return 0
+
+  bootout || true
+  for f in "${JOB_FILES[@]}"; do
+    if [[ -f "$work/previous/$(basename "$f")" ]]; then
+      mv -f -- "$work/previous/$(basename "$f")" "$f" || die "the new job failed to load, and $f could not be put back: $LABEL is NOT loaded"
+    else
+      rm -f -- "$f"
+    fi
+  done
+  (( had )) || die "the new job failed to load; nothing is installed"
+  if launchctl bootstrap "$DOMAIN" "$PLIST_PATH" && loaded; then
+    die "the new job failed to load; the previous job and its code are back"
+  fi
+  die "the new job failed to load, and so did the previous one: $LABEL is NOT loaded. Its files are back; run install again"
+}
+
+cmd_install() {
+  local roots=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --root) [[ $# -ge 2 ]] || die "--root needs a directory"; roots+=("$2"); shift 2 ;;
+      *) die "unknown argument: $1" ;;
+    esac
+  done
+  [[ -f "$SOURCE" ]] || die "can't find $SOURCE"
+  local python version
+  python="$(find_python)" || die "no python3 >= 3.11 found"
+  version="$(code_version)"
+  if [[ "$version" == *-dirty ]]; then
+    echo "note: installing uncommitted changes to worktree_sweep.py ($version)" >&2
+  fi
+  if [[ ${#roots[@]} -gt 0 ]]; then
+    config_tool --set-roots "${roots[@]}"
+  elif [[ ! -f "$CONFIG_PATH" ]]; then
+    die "no config yet: pass --root DIR (one or more)"
+  fi
+  command -v 1st >/dev/null || echo "note: 1st is not on PATH; runs will keep every worktree and report it" >&2
+
+  mkdir -p "$STATE_DIR" "$(dirname "$PLIST_PATH")" "$(dirname "$LOG_PATH")"
+  chmod 700 "$STATE_DIR"
+
+  # Global, for the trap: the new plist, and the previous job while it is swapped.
+  WORK="$(mktemp -d "$STATE_DIR/install.XXXXXX")"
+  trap 'rm -rf -- "$WORK"' EXIT
+  write_plist "$WORK/job.plist"
+  plutil -lint "$WORK/job.plist" >/dev/null || die "the generated plist does not lint"
+  if loaded && cmp -s "$WORK/job.plist" "$PLIST_PATH"; then
+    install_code "$python" "$version" || die "could not write the new copy to $LIBEXEC"
+    echo "job unchanged: $LABEL"
+  else
+    reload "$WORK" "$python" "$version"
+    echo "loaded: $LABEL, at $TIMES (once a day at most)"
+  fi
+  echo "code: $version, python: $python"
+  echo "mode: $(mode_now)   (change with: $(basename "$0") mode apply)"
+  if [[ ! -f "$STATE_DIR/status.json" ]] && ! running; then
+    : >"$STATE_DIR/run-now"
+    launchctl kickstart "$DOMAIN/$LABEL" >/dev/null && echo "first run started; see: $(basename "$0") status"
+  fi
+}
+
+cmd_uninstall() {
+  unload
+  rm -f -- "$PLIST_PATH" "$LAUNCHER" "$INSTALLED"
+  rmdir -- "$LIBEXEC" 2>/dev/null || true
+  echo "unloaded and removed $LABEL and its copy; $CONFIG_PATH and $STATE_DIR stay"
+}
+
+mode_now() {
+  [[ -f "$CONFIG_PATH" ]] || { echo "(no config)"; return; }
+  config_tool --show-mode 2>/dev/null || echo "(cannot read $CONFIG_PATH)"
+}
+
+status_field() {
+  plutil -extract "$1" raw -o - "$STATE_DIR/status.json" 2>/dev/null || true
+}
+
+when() {
+  local t="${1%.*}"
+  [[ "$t" =~ ^[0-9]+$ ]] && date -r "$t" '+%Y-%m-%d %H:%M' || echo never
+}
+
+cmd_status() {
+  if loaded; then
+    launchctl print "$DOMAIN/$LABEL" | grep -E '^[[:space:]]*(state|runs|last exit code) =' || true
+  else
+    echo "$LABEL is not loaded"
+  fi
+  echo "mode: $(mode_now)"
+  if [[ -f "$STATE_DIR/status.json" ]]; then
+    echo "last run: $(when "$(status_field run_at)"), $(status_field outcome) (code $(status_field code))"
+    echo "last completed run: $(when "$(status_field completed_at)")"
+  fi
+  if [[ -f "$STATE_DIR/attention" ]]; then
+    echo "needs a look: $(basename "$0") report"
+  fi
+  if [[ -f "$INSTALLED" ]] && ! cmp -s "$SOURCE" "$INSTALLED"; then
+    echo "the installed copy differs from $SOURCE: $(basename "$0") install updates it"
+  fi
+}
+
+cmd_run() {
+  loaded || die "$LABEL is not loaded; run install first"
+  running && die "a sweep is already running"
+  mkdir -p "$STATE_DIR"
+  : >"$STATE_DIR/run-now"
+  launchctl kickstart "$DOMAIN/$LABEL" >/dev/null
+  echo "started through launchd; waiting for it to end..."
+  sleep 1
+  local i
+  for ((i = 0; i < 1800; i++)); do
+    running || { cmd_status; return; }
+    sleep 1
+  done
+  die "still running after 30 minutes; see: $(basename "$0") status"
+}
+
+cmd_report() {
+  [[ -f "$STATE_DIR/last-report.txt" ]] || die "no run yet"
+  cat "$STATE_DIR/last-report.txt"
+}
+
+cmd_mode() {
+  local want="${1:-}"
+  [[ "$want" == report || "$want" == apply ]] || die "mode is report or apply"
+  [[ -f "$CONFIG_PATH" ]] || die "no config yet: run install --root DIR"
+  config_tool --set-mode "$want"
+  [[ "$(mode_now)" == "$want" ]] || die "mode is $(mode_now), not $want: see $CONFIG_PATH"
+  echo "mode: $want ($CONFIG_PATH)"
+}
+
+cmd_logs() {
+  touch "$LOG_PATH"
+  tail -f "$LOG_PATH"
+}
+
+case "${1:-}" in
+  install)   shift; cmd_install "$@" ;;
+  uninstall) cmd_uninstall ;;
+  status)    cmd_status ;;
+  run)       cmd_run ;;
+  report)    cmd_report ;;
+  mode)      shift; cmd_mode "$@" ;;
+  logs)      cmd_logs ;;
+  *)         usage ;;
+esac

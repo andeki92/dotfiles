@@ -326,6 +326,14 @@ run "$SCRIPTS/installers.sh" || warn "an installer failed: see above"
 step "Git platform config"
 run "$SCRIPTS/post-stow.sh"
 
+# worktree-sweep's launchd job runs an installed copy of its script, so a pull
+# that changes the script needs a reinstall. Only where it was installed by
+# hand: its config (which folders to sweep) is machine-local.
+if [[ "$os" == macos && -f "$HOME/Library/LaunchAgents/local.worktree-sweep.plist" ]]; then
+  step "worktree-sweep"
+  run "$SCRIPTS/worktree-sweep/worktree-sweepctl" install || warn "worktree-sweep install failed: see above"
+fi
+
 # --- 6. herdr, then each role's own setup.
 step "herdr"
 if command -v herdr >/dev/null 2>&1; then
