@@ -22,8 +22,12 @@ config/pi/
 
 `scripts/bootstrap.sh` runs `scripts/pi-setup.sh` for the `agents` role:
 
-1. Clones pi-sandbox into `~/.pi/agent/git/github.com/andeki92/pi-sandbox`
-   (if not already present), where Pi manages it.
+1. Brings pi-sandbox to its latest release, in
+   `~/.pi/agent/git/github.com/andeki92/pi-sandbox`, where Pi manages it. An
+   install that can update itself runs `pi-sandbox upgrade`; a fresh machine,
+   or an older install, gets the latest release tag checked out, once it passes
+   the checks the updater makes (an annotated tag on main whose
+   `package.json` version matches).
 2. Runs `pi-sandbox bootstrap --packages setup/packages.json`. This installs
    the latest Pi, the sandbox, the launcher and the guest image.
 3. Turns codemode on and analytics off, and links `AGENTS.md`, `models.json`
@@ -32,9 +36,12 @@ config/pi/
 
 Then `pi-sandbox verify` checks the whole thing against a real VM.
 
-pi-sandbox keeps itself on its latest release automatically from the launcher
-(or run `pi-sandbox upgrade` by hand). Pi itself follows upstream: run
-`pi update` when it says a release is out.
+From v0.4.0, pi-sandbox keeps itself on its latest release: its `pi` launcher
+checks at most once an hour and installs a newer release before a session
+starts, and `pi-sandbox upgrade` does it now. For an older install, re-run
+`scripts/pi-setup.sh` to bring it to the latest release. This repo pins no
+version, since a pin would only move a self-updated machine back. Pi itself
+follows upstream: run `pi update` when it says a release is out.
 
 ## Local models
 
