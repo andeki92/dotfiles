@@ -33,7 +33,8 @@ const TAIL: usize = 64;
 const CHUNK: usize = 1 << 20;
 
 /// The default home for saved scans: one small file per session, in the
-/// per-user temporary directory the OS clears on its own.
+/// per-user temporary directory the OS clears on its own. It keeps the name
+/// this program had first: akle-skills writes its runs there ([`crate::run`]).
 pub fn default_dir() -> PathBuf {
     std::env::temp_dir().join("claude-statusline")
 }
@@ -168,10 +169,7 @@ mod tests {
     use std::io::Write;
 
     fn scratch(name: &str) -> (PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!(
-            "claude-statusline-cache-{name}-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("tally-cache-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         (root.join("session.jsonl"), root.join("cache"))

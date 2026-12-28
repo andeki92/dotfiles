@@ -7,11 +7,11 @@
 
 use std::path::PathBuf;
 
-use claude_statusline::demo::demo;
-use claude_statusline::render::{MARGIN, panel_width};
-use claude_statusline::{Env, Input, draw};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use tally::demo::demo;
+use tally::render::{MARGIN, panel_width};
+use tally::{Env, Input, draw};
 use unicode_width::UnicodeWidthStr;
 
 const FULL: &str = include_str!("fixtures/full.json");
@@ -19,10 +19,7 @@ const SKILL_PREFIX: &str =
     "Base directory for this skill: /cache/akle-skills/0.21.0/skills/engineering/";
 
 fn transcript(name: &str, lines: &[String]) -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "claude-statusline-{name}-{}.jsonl",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("tally-{name}-{}.jsonl", std::process::id()));
     // Claude Code ends every transcript line with a newline; a line without
     // one is still being written and is not read yet.
     std::fs::write(&path, lines.join("\n") + "\n").unwrap();
@@ -52,19 +49,13 @@ fn full_input(name: &str, lines: &[String]) -> Input {
 /// A cache directory no other test writes to: saved usage readings are
 /// shared by every run that uses a directory, as they are across sessions.
 fn own_cache_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "claude-statusline-test-cache-{name}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("tally-test-cache-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
 
 fn cache_dir() -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "claude-statusline-test-cache-{}",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("tally-test-cache-{}", std::process::id()))
 }
 
 fn env(columns: usize, color: bool) -> Env {
@@ -72,7 +63,7 @@ fn env(columns: usize, color: bool) -> Env {
         columns,
         // 3h before the fixture's 5-hour reset: 40% through that window.
         now: Timestamp::from_second(1_790_506_800).unwrap(),
-        theme: claude_statusline::theme::DEFAULT,
+        theme: tally::theme::DEFAULT,
         tz: TimeZone::UTC,
         color,
     }
@@ -132,7 +123,7 @@ fn at(columns: usize, color: bool, now: i64) -> Env {
     }
 }
 
-fn rgb(c: claude_statusline::theme::Rgb) -> String {
+fn rgb(c: tally::theme::Rgb) -> String {
     format!("{};{};{}", c.0, c.1, c.2)
 }
 
@@ -288,7 +279,7 @@ fn colour_does_not_move_anything() {
 
 #[test]
 fn the_redline_is_painted_before_the_fill_reaches_it() {
-    use claude_statusline::theme::DEFAULT as THEME;
+    use tally::theme::DEFAULT as THEME;
     let mut input = full_input("redline", &[]);
     input.context_window.used_percentage = Some(10.0);
     let panel = draw(&input, &env(80, true), &cache_dir());
@@ -315,7 +306,7 @@ fn a_usage_window_marks_how_far_through_it_is() {
 
 #[test]
 fn an_alert_lamp_flashes_and_turns_the_plate_red() {
-    use claude_statusline::theme::DEFAULT as THEME;
+    use tally::theme::DEFAULT as THEME;
     let mut input = full_input("alert", &[]);
     input.context_window.used_percentage = Some(92.0);
     let lit = draw(&input, &at(120, true, NOW), &cache_dir());
@@ -415,7 +406,7 @@ fn in_colour_every_segment_is_the_same_glyph() {
 
 #[test]
 fn a_window_claude_code_left_out_shows_its_last_reading_faint() {
-    use claude_statusline::theme::DEFAULT as THEME;
+    use tally::theme::DEFAULT as THEME;
     let dir = own_cache_dir("remembered");
     let _ = draw(&full_input("seen", &[]), &env(80, true), &dir);
 
@@ -542,7 +533,7 @@ fn a_run_without_an_issue_names_its_stage_alone() {
 
 #[test]
 fn the_move_lamp_lights_in_its_zone_and_a_risky_run_trips_no_caution() {
-    use claude_statusline::theme::DEFAULT as THEME;
+    use tally::theme::DEFAULT as THEME;
     let input = full_input("moves", &[]);
     for (moves, name, zone) in [
         ("gate", "GATE", THEME.warn.lit),

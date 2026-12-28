@@ -2,7 +2,7 @@
 //!
 //! Claude Code gives a status line the 5-hour and weekly windows as they
 //! stand, and keeps no history of them, so what isn't written down here is
-//! gone. The file outlives sessions: `~/.local/state/claude-statusline/
+//! gone. The file outlives sessions: `~/.local/state/tally/
 //! limits.jsonl`, in the shape rex-acp's own history has.
 //!
 //! Every open session redraws each second and repeats the reading its own
@@ -40,13 +40,28 @@ pub struct Sample {
     pub reset: i64,
 }
 
-/// Where what must outlast a reboot is kept.
+/// What this program was called first, and still is to some: the folder its
+/// readings may be in, and the name a status line may run it by.
+pub const FIRST_NAME: &str = "claude-statusline";
+
+/// Where what must outlast a reboot is kept. Readings kept under the first
+/// name move here once.
 pub fn default_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
-    Some(base.join("claude-statusline"))
+    Some(settle(&base))
+}
+
+fn settle(base: &Path) -> PathBuf {
+    let dir = base.join("tally");
+    if !dir.exists() {
+        // Another redraw may get there first, or there is nothing to move:
+        // either way what is needed is there or made later.
+        let _ = fs::rename(base.join(FIRST_NAME), &dir);
+    }
+    dir
 }
 
 pub fn path(dir: &Path) -> PathBuf {
@@ -120,12 +135,14 @@ fn is_news(new: &Sample, last: &Sample) -> bool {
     new.reset >= last.reset - RESET_SLACK && new.used > last.used
 }
 
-/// Every sample kept in `dir`, and those rex-acp kept beside it before this
-/// did, oldest first. Lines that don't read are skipped.
+/// Every sample kept in `dir`, and those kept beside it by rex-acp and under
+/// this program's first name, oldest first. Lines that don't read are skipped.
 pub fn load(dir: &Path) -> Vec<Sample> {
     let read = |p: PathBuf| fs::read_to_string(p).unwrap_or_default();
-    let mut samples: Vec<Sample> = (read(path(&dir.with_file_name("rex-acp"))) + &read(path(dir)))
-        .lines()
+    let beside = |name: &str| read(path(&dir.with_file_name(name)));
+    let mut samples: Vec<Sample> = [beside("rex-acp"), beside(FIRST_NAME), read(path(dir))]
+        .iter()
+        .flat_map(|text| text.lines())
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect();
     samples.sort_by_key(|s| s.t);
@@ -175,10 +192,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "claude-statusline-limits-{name}-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("tally-limits-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -243,6 +257,20 @@ mod tests {
         remembered.five_hour.as_mut().unwrap().remembered = true;
         record(Some(&remembered), &dir, 2_000);
         assert!(!dir.exists(), "nothing worth a file");
+    }
+
+    #[test]
+    fn readings_under_the_first_name_move_once_and_are_never_written_over() {
+        let base = scratch("moved");
+        let old = base.join(FIRST_NAME);
+        record(Some(&five(10.0, 10_000)), &old, 0);
+        let dir = settle(&base);
+        assert_eq!(used(&dir), [(0, 0.1)]);
+        assert!(!old.exists());
+        // An older build still running writes there again.
+        record(Some(&five(20.0, 10_000)), &old, 5);
+        assert_eq!(settle(&base), dir);
+        assert_eq!(used(&dir), [(0, 0.1), (5, 0.2)]);
     }
 
     #[test]

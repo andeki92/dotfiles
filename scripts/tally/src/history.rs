@@ -2,7 +2,7 @@
 //!
 //! Claude Code deletes a transcript a year after it was last written, and
 //! reading them all takes seconds, so each day's work is kept here in small:
-//! `~/.local/state/claude-statusline/history/2026-12-28.json`. It holds facts
+//! `~/.local/state/tally/history/2026-12-28.json`. It holds facts
 //! and not sums of them: a row for each session or subagent, by project,
 //! issue and model, so any span of days adds up with its sessions counted
 //! once and its medians true. Tokens are kept beside dollars, so a model that
@@ -279,7 +279,7 @@ fn settle(kept: BTreeMap<String, Day>) -> Vec<Day> {
 /// starts one.
 const STALE: u64 = 20 * 3600;
 
-/// Starts `claude-statusline history` in the background when none has for
+/// Starts `tally history` in the background when none has for
 /// most of a day, so days are kept that nobody asked for a report on. Costs a
 /// redraw one look at a file's age.
 pub fn refresh(state: &Path) {

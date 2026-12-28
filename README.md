@@ -124,15 +124,14 @@ keeps any it cannot prove finished
 report mode, and bootstrap keeps its installed copy current. A new shell
 says when it has stopped completing runs.
 
-## Status line and usage report
+## Status line and usage charts
 
-`scripts/claude-statusline/` is Claude Code's status line, a small Rust
-program ([its README](scripts/claude-statusline/README.md)). Bootstrap builds
-it into `~/.cargo/bin` where cargo is installed, so a pull that changes it
-reaches the machine with the rest. `claude-statusline report` says what the
-last two weeks of Claude Code work went to, and which calls were wasted.
-`claude-statusline usage` (`cmd+u` in Rex) shows that over days, weeks and
-months as charts, from a history it keeps.
+`scripts/tally/` is a small Rust program ([its README](scripts/tally/README.md))
+that draws Claude Code's status line and keeps a history of what agents' work
+went to. Bootstrap builds it into `~/.cargo/bin` where cargo is installed, so a
+pull that changes it reaches the machine with the rest. `tally` (`cmd+u` in
+Rex) shows days, weeks and months as charts, and `tally report` says what the
+last two weeks went to and which calls were wasted.
 
 ## Portability rules
 
@@ -158,7 +157,7 @@ months as charts, from a history it keeps.
 │   ├── post-stow.sh      # platform git config and identities
 │   ├── installers.sh     # CLIs with their own installers (Claude Code, hf)
 │   ├── *-setup.sh, pi-*  # per-role setup, run by bootstrap.sh
-│   ├── claude-statusline/ # Claude Code's status line and usage report (Rust)
+│   ├── tally/            # Claude Code's status line and usage charts (Rust)
 │   └── worktree-sweep/   # daily removal of finished git worktrees
 ├── CONTEXT.md            # vocabulary for people and agents
 └── docs/

@@ -21,7 +21,7 @@ is_wsl() {
 typeset -U path
 
 # Platform-specific settings (minimal). ~/.cargo/bin is on every PATH: 1st and
-# claude-statusline live there whether or not the rust role is.
+# tally live there whether or not the rust role is.
 # Note: ~/.config/git/config-platform is set up once by scripts/post-stow.sh,
 # not on every shell startup.
 if is_macos; then

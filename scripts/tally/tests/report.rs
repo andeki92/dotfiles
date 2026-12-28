@@ -3,11 +3,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use claude_statusline::history::{self, Day};
-use claude_statusline::limits::Sample;
-use claude_statusline::report::{Report, build, print};
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
+use tally::history::{self, Day};
+use tally::limits::Sample;
+use tally::report::{Report, build, print};
 
 /// The one day most of these report on.
 const DAY: &str = "2026-01-01";
@@ -19,10 +19,7 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "claude-statusline-report-{name}-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("tally-report-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         Folder(dir)
     }

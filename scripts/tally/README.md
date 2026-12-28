@@ -1,7 +1,18 @@
-# claude-statusline
+# tally
 
-A Claude Code status line in the manner of a 1970s mission console: colour
-on dark, block gauges with a painted redline, and an annunciator panel.
+What agents' work went to, kept day by day, and Claude Code's status line:
+
+- `tally` shows the history as [charts](#charts) to look around in.
+- `tally report` gives the same as [text or JSON](#report).
+- `tally statusline` draws the [status line](#status-line).
+
+It was called `claude-statusline` first. Run by that name with no command, it
+still draws the status line.
+
+## Status line
+
+In the manner of a 1970s mission console: colour on dark, block gauges with a
+painted redline, and an annunciator panel.
 
 ```
 ▐ACME▌ ░▒▓ worktree-statusline · OPUS 5.5 ▓▒░ ───────   BURN 7D  T+01:42:00
@@ -10,7 +21,7 @@ CTX   𜵈𜵈𜵈𜵈▖▖▖▖▖▖▖▖▖  31%  312K/1M      CACHE 𜵈�
 SKL   grill 4K · spec-write 6K · spec-critique 5K                      ≈15K
 ```
 
-Run `claude-statusline --demo` to see it in colour, in four states from a
+Run `tally statusline --demo` to see it in colour, in four states from a
 fresh session to the red line.
 
 - **CTX**: context window used, and tokens against the window's size.
@@ -68,15 +79,15 @@ green phosphor.
 
 ## Report
 
-`claude-statusline report` reads Claude Code's transcripts and says what the
+`tally report` reads Claude Code's transcripts and says what the
 work went to: by day, by who did it (the main chat, a skill in it, a kind of
 subagent), by project, model and issue, and which calls were refused or
 failed, grouped by reason. It covers the last 14 days unless told otherwise.
 
 ```bash
-claude-statusline report --days 30 --project acme
-claude-statusline report --since 2026-12-01 --until 2026-12-15   # the 15th left out
-claude-statusline report --json | jq '.refused[:20]'             # every row
+tally report --days 30 --project acme
+tally report --since 2026-12-01 --until 2026-12-15   # the 15th left out
+tally report --json | jq '.refused[:20]'             # every row
 ```
 
 - **Dollars** are API list prices, a measure of work and not a bill. The
@@ -90,7 +101,7 @@ claude-statusline report --json | jq '.refused[:20]'             # every row
 - **Failed** leaves out what a nonzero exit is for: a test, lint or build
   that says no, and a `grep` that finds nothing. Those are only counted.
 - **Plan windows** come from the status line, which writes each rise in 5H
-  and 7D to `~/.local/state/claude-statusline/limits.jsonl` (under
+  and 7D to `~/.local/state/tally/limits.jsonl` (under
   `XDG_STATE_HOME` if set). Claude Code keeps no history of them, so it
   starts the day this version is installed.
 
@@ -105,20 +116,20 @@ with numbers, ids and folders blanked, so read one before you share it.
 
 Claude Code deletes transcripts after `cleanupPeriodDays`, and reading months
 of them takes a while. So each day is kept as a small file in
-`~/.local/state/claude-statusline/history/`: who did what work, on which issue
+`~/.local/state/tally/history/`: who did what work, on which issue
 and model, with its tokens, and which calls were wasted, but no conversation
-text. `report` and `usage` read those, after reading what is new since the
+text. The report and the charts read those, after reading what is new since the
 newest one. The first time reads every transcript there is. The status line
-starts `claude-statusline history` in the background once a day, so days are
+starts `tally history` in the background once a day, so days are
 kept whether or not anyone looks.
 
 A day outlives its transcripts, and is never replaced by one with less in it.
 Delete the folder to build it again from the transcripts still there.
 
-## Usage
+## Charts
 
-`claude-statusline usage` shows the history as charts to look around in;
-`--demo` shows a made-up one.
+`tally` shows the history as charts to look around in; `tally --demo` shows a
+made-up one.
 
 | View | Shows |
 |---|---|
@@ -137,7 +148,7 @@ too.
 It opens on the last whole period, the newest that can be compared. The
 charts are pictures where the terminal takes them by the Kitty graphics
 protocol with placeholders (Rex, Ghostty, Kitty), and half blocks elsewhere.
-`CLAUDE_USAGE_GRAPHICS=0` or `=1` decides it by hand.
+`TALLY_GRAPHICS=0` or `=1` decides it by hand.
 
 In Rex, `cmd+u` opens it over the tab and closes it again
 ([config/rex](../../config/rex/README.md)).
@@ -156,7 +167,7 @@ cargo install --locked --root ~/.cargo --path .
 ```json
 "statusLine": {
   "type": "command",
-  "command": "~/.cargo/bin/claude-statusline",
+  "command": "~/.cargo/bin/tally statusline",
   "refreshInterval": 1
 }
 ```
@@ -174,9 +185,9 @@ stopped, saved per session under `$TMPDIR/claude-statusline/`.
 ```bash
 cargo test
 cargo clippy --all-targets -- -D warnings
-claude-statusline --demo
-cargo run -q -- usage --demo
-NO_COLOR=1 COLUMNS=100 cargo run -q < tests/fixtures/full.json
+cargo run -q -- statusline --demo
+cargo run -q -- --demo
+NO_COLOR=1 COLUMNS=100 cargo run -q -- statusline < tests/fixtures/full.json
 ```
 
 The stdin schema is at <https://code.claude.com/docs/en/statusline>.

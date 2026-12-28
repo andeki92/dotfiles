@@ -6,12 +6,12 @@ do
   if acp ~= nil then acp() end
 end
 
--- What Claude Code was used for, as charts in a floating pane over the tab.
+-- What agents' work went to, as charts in a floating pane over the tab.
 -- The key opens it and closes it again, as does q in it. The program is this
--- repo's scripts/claude-statusline.
+-- repo's scripts/tally.
 rex.action{
-  name     = "claude_usage",
-  title    = "Claude Usage",
+  name     = "tally",
+  title    = "Tally",
   keywords = "claude usage cost limits issues trends charts analytics",
   run      = function()
     local view, err = rex.session.view{}
@@ -20,7 +20,7 @@ rex.action{
       for _, layer in ipairs(window.layers) do
         local block = layer.blocks[1]
         if window.window_id == view.active_window_id and layer.kind == "floating"
-            and block ~= nil and block.label == "Claude usage" then
+            and block ~= nil and block.label == "Tally" then
           local _, why = rex.session.close_layer{ layer_id = layer.layer_id }
           if why ~= nil then error(why, 0) end
           return
@@ -32,14 +32,14 @@ rex.action{
       focus  = true,
       layout = rex.layout.block{
         flavor  = "com.superlogical.terminal.shell",
-        label   = "Claude usage",
+        label   = "Tally",
         options = {
           shell   = "none",
-          command = { os.getenv("HOME") .. "/.cargo/bin/claude-statusline", "usage" },
+          command = { os.getenv("HOME") .. "/.cargo/bin/tally" },
         },
       },
     }
     if why ~= nil then error(why, 0) end
   end,
 }
-rex.bind("cmd+u", "claude_usage")
+rex.bind("cmd+u", "tally")

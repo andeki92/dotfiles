@@ -1,20 +1,29 @@
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use claude_statusline::demo::demo;
-use claude_statusline::history::{self, Day};
-use claude_statusline::report::trend::{self, By};
-use claude_statusline::report::{self, print};
-use claude_statusline::usage::{self, App};
-use claude_statusline::{Env, Input, cache, draw, limits, theme};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
+use tally::demo::demo;
+use tally::history::{self, Day};
+use tally::report::trend::{self, By};
+use tally::report::{self, print};
+use tally::usage::{self, App};
+use tally::{Env, Input, cache, draw, limits, theme};
+
+const HELP: &str = "\
+usage: tally [--demo]        the history as charts; --demo shows a made-up one
+       tally report [...]    the same as text or JSON; --help says how
+       tally statusline      Claude Code's status line, from its JSON on stdin
+       tally history         bring the history up to date
+
+The charts show what the work cost over time and who did it, what each issue
+cost, which calls went to waste, and the plan windows.";
 
 const REPORT_USAGE: &str = "\
-usage: claude-statusline report [--days N] [--since DATE] [--until DATE]
-                                [--by day|week|month] [--project NAME] [--json]
+usage: tally report [--days N] [--since DATE] [--until DATE]
+                    [--by day|week|month] [--project NAME] [--json]
 
 What Claude Code's work went to: by who did it, project and issue, with the
 calls that were refused or failed. The last 14 days unless told otherwise.
@@ -23,19 +32,31 @@ don't overlap. --by shows how it changed instead, over the last 8 of them.
 --json prints everything, for a program.";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args = std::env::args();
+    // Settings may still run the status line by the name this had first.
+    let first_name = args
+        .next()
+        .is_some_and(|name| Path::new(&name).file_name() == Some(limits::FIRST_NAME.as_ref()));
+    let args: Vec<String> = args.collect();
+    let demo = args.iter().any(|a| a == "--demo");
     let result = match args.first().map(String::as_str) {
         Some("report") => report(&args[1..]),
-        Some("usage") => usage(&args[1..]).map(|()| String::new()),
         // What the status line starts once a day.
         Some("history") => history().map(|days| {
             let from = days.first().map_or("none yet", |d| &d.day);
             format!("{} days kept, from {from}\n", days.len())
         }),
-        _ => {
-            status_line();
+        Some("statusline") => {
+            status_line(demo);
             return ExitCode::SUCCESS;
         }
+        _ if first_name => {
+            status_line(demo);
+            return ExitCode::SUCCESS;
+        }
+        None | Some("--demo") => usage(demo).map(|()| String::new()),
+        Some("-h" | "--help" | "help") => Ok(format!("{HELP}\n")),
+        Some(other) => Err(format!("unknown argument {other}\n\n{HELP}")),
     };
     match result {
         Ok(text) => {
@@ -125,38 +146,22 @@ fn report(args: &[String]) -> Result<String, String> {
     }
 }
 
-const USAGE_USAGE: &str = "\
-usage: claude-statusline usage [--demo]
-
-The history as charts: what the work cost over time and who did it, what each
-issue cost, which calls went to waste, and the plan windows. --demo shows a
-made-up one.";
-
-fn usage(args: &[String]) -> Result<(), String> {
+fn usage(demo: bool) -> Result<(), String> {
     let (now, tz) = (Timestamp::now().as_second(), TimeZone::system());
-    let state = limits::default_dir().ok_or("no home directory to keep a history in")?;
-    match args.first().map(String::as_str) {
-        None => {
-            let app = App::new(
-                history::load(&history::dir(&state)),
-                limits::load(&state),
-                tz,
-                now,
-            );
-            let update = move || (history().unwrap_or_default(), limits::load(&state));
-            usage::run(app, Some(update))
-        }
-        Some("--demo") => {
-            let days = usage::demo::days(now, &tz);
-            let app = App::new(days, usage::demo::samples(now), tz, now);
-            usage::run(app, None::<fn() -> (Vec<Day>, Vec<limits::Sample>)>)
-        }
-        Some("-h" | "--help") => {
-            println!("{USAGE_USAGE}");
-            Ok(())
-        }
-        Some(other) => Err(format!("unknown argument {other}\n\n{USAGE_USAGE}")),
+    if demo {
+        let days = usage::demo::days(now, &tz);
+        let app = App::new(days, usage::demo::samples(now), tz, now);
+        return usage::run(app, None::<fn() -> (Vec<Day>, Vec<limits::Sample>)>);
     }
+    let state = limits::default_dir().ok_or("no home directory to keep a history in")?;
+    let app = App::new(
+        history::load(&history::dir(&state)),
+        limits::load(&state),
+        tz,
+        now,
+    );
+    let update = move || (history().unwrap_or_default(), limits::load(&state));
+    usage::run(app, Some(update))
 }
 
 fn to_json(what: &impl serde::Serialize) -> Result<String, String> {
@@ -178,7 +183,7 @@ fn transcripts() -> Option<PathBuf> {
     Some(home.join("projects"))
 }
 
-fn status_line() {
+fn status_line(show: bool) {
     let env = Env {
         columns: columns(),
         now: Timestamp::now(),
@@ -189,7 +194,7 @@ fn status_line() {
             .and_then(|name| theme::by_name(&name))
             .unwrap_or(theme::DEFAULT),
     };
-    if std::env::args().any(|a| a == "--demo") {
+    if show {
         println!("{}", demo(&env));
         return;
     }

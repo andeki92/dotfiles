@@ -1,4 +1,4 @@
-//! `claude-statusline --demo`: the panel in four states, in real colour, to
+//! `tally statusline --demo`: the panel in four states, in real colour, to
 //! judge a change by eye in the terminal it will run in.
 
 use serde_json::json;

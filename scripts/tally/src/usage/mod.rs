@@ -1,4 +1,4 @@
-//! `claude-statusline usage`: the history as charts, to look around in.
+//! `tally`: the history as charts, to look around in.
 //!
 //! [`App`] is what is being looked at, [`views`] draws it, and [`run`] is the
 //! loop between the two and the keys.

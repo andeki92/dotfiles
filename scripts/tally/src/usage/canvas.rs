@@ -20,9 +20,9 @@ pub struct Pen {
 }
 
 /// Whether the terminal draws Kitty images placed by placeholders: Rex,
-/// Ghostty and Kitty do. `CLAUDE_USAGE_GRAPHICS=0` turns pictures off, `=1` on.
+/// Ghostty and Kitty do. `TALLY_GRAPHICS=0` turns pictures off, `=1` on.
 pub fn supported() -> bool {
-    match std::env::var("CLAUDE_USAGE_GRAPHICS").ok().as_deref() {
+    match std::env::var("TALLY_GRAPHICS").ok().as_deref() {
         Some("0" | "off" | "no") => return false,
         Some("1" | "on" | "yes") => return true,
         _ => {}
