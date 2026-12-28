@@ -107,6 +107,7 @@ pub fn periods(by: By, count: usize, days: &[Day], today: Date) -> Vec<Period> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Of {
     All,
+    Source,
     Who,
     Project,
     Model,
@@ -207,6 +208,7 @@ pub fn series(days: &[Day], periods: &[Period], of: Of, project: Option<&str>) -
             }
             for w in d.work.iter().filter(|w| ours(&w.project)) {
                 let (name, run) = match of {
+                    Of::Source => (w.source.name(), &*w.session),
                     Of::Who => (&*w.who, w.run()),
                     Of::Project => (&*w.project, &*w.session),
                     Of::Model => (&*w.model, &*w.session),
@@ -276,6 +278,8 @@ pub struct Trends {
     pub project: Option<String>,
     pub periods: Vec<Period>,
     pub all: Vec<Series>,
+    /// Claude Code and pi.
+    pub sources: Vec<Series>,
     pub who: Vec<Series>,
     pub projects: Vec<Series>,
     pub models: Vec<Series>,
@@ -292,6 +296,7 @@ pub fn trends(days: &[Day], by: By, count: usize, today: Date, project: Option<&
         by,
         project: project.map(Into::into),
         all: of(Of::All),
+        sources: of(Of::Source),
         who: of(Of::Who),
         projects: of(Of::Project),
         models: of(Of::Model),

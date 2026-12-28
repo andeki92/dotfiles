@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
-use tally::history::{self, Day};
+use tally::history::{self, Day, Source};
 use tally::limits::Sample;
 use tally::report::{Report, build, print};
 
@@ -34,7 +34,11 @@ impl Folder {
 
     /// The history of the transcripts here, kept beside them.
     fn days(&self) -> Vec<Day> {
-        history::update(&self.0.join("history"), &self.0.join("p"), &TimeZone::UTC)
+        let roots = [
+            (Source::Claude, self.0.join("p")),
+            (Source::Pi, self.0.join("pi")),
+        ];
+        history::update(&self.0.join("history"), roots, &TimeZone::UTC)
     }
 
     fn report(&self, project: Option<&str>) -> Report {
@@ -358,4 +362,168 @@ fn a_request_learnt_of_later_names_the_work_before_it() {
         (r.issues[0].issue.as_str(), r.issues[0].reviews),
         ("#12", 2)
     );
+}
+
+const PI_MAIN: &str = "pi/--u-code-shop--/2026-01-01T10-00-00-000Z_01aa";
+
+/// A reply by a model only pi has a price for, at `usd`.
+fn pi_reply(id: &str, usd: f64) -> Value {
+    json!({
+        "type": "message", "id": id, "timestamp": NOON,
+        "message": {
+            "role": "assistant", "model": "gpt-6", "responseId": format!("resp-{id}"),
+            "timestamp": (START + 43_200) * 1000,
+            "content": [{ "type": "toolCall", "id": format!("call-{id}"), "name": "bash",
+                          "arguments": { "command": "cargo test" } }],
+            "usage": { "input": 1000, "output": 10, "cacheRead": 3000, "cacheWrite": 0,
+                       "totalTokens": 4010, "cost": { "total": usd } },
+        },
+    })
+}
+
+fn pi_error(id: &str, call: &str, said: &str) -> Value {
+    json!({
+        "type": "message", "id": id, "timestamp": NOON,
+        "message": { "role": "toolResult", "toolCallId": call, "toolName": "bash",
+                     "isError": true, "content": [{ "type": "text", "text": said }] },
+    })
+}
+
+fn pi_session(id: &str) -> Value {
+    json!({ "type": "session", "id": id, "timestamp": NOON, "cwd": "/u/code/shop" })
+}
+
+/// A session, a builder and a reviewer it started, and pi-subagents' copy.
+fn pi_folder(name: &str) -> Folder {
+    let f = Folder::new(name);
+    let task = |text: &str| {
+        json!({ "type": "message", "id": "u", "timestamp": NOON,
+                "message": { "role": "user", "content": [{ "type": "text", "text": text }] } })
+    };
+    let called = |kind: &str| {
+        let name = format!("subagent-{kind}-0a1b2c3d-1111-4222-8333-444455556666-1");
+        json!({ "type": "session_info", "id": "n", "timestamp": NOON, "name": name })
+    };
+    let mut stopped = pi_reply("z", 0.0);
+    stopped["message"]["usage"] = json!({ "input": 0, "output": 0, "cost": { "total": 0 } });
+    f.put(
+        &format!("{PI_MAIN}.jsonl"),
+        &[
+            pi_session("01aa"),
+            pi_reply("a", 2.0),
+            // Paid for outside any reply.
+            json!({ "type": "compaction", "id": "c", "timestamp": NOON, "tokensBefore": 250_000,
+                    "usage": { "input": 9, "output": 9, "cost": { "total": 1.0 } } }),
+            // Stopped before it began.
+            stopped,
+        ],
+    );
+    let build = [
+        pi_session("01bb"),
+        called("worker"),
+        task("Task: [Read from: /u/shop/context.md] Continue !45 #12 from abc. Read #7 first."),
+        pi_reply("b", 4.0),
+        pi_error("e1", "call-b", "1 failed\n\nCommand exited with code 101"),
+        pi_error(
+            "e2",
+            "gone",
+            "error: no space\n\nCommand exited with code 1",
+        ),
+        pi_error("e3", "call-b", "Command aborted"),
+    ];
+    f.put(&format!("{PI_MAIN}/r1/run-0/session.jsonl"), &build);
+    f.put(
+        "pi/--u-code-shop--/subagent-artifacts/r1_worker_transcript.jsonl",
+        &build,
+    );
+    f.put(
+        &format!("{PI_MAIN}/r2/run-0/session.jsonl"),
+        &[
+            pi_session("01cc"),
+            called("worker"),
+            task("Task: Independent review only !45. No edits."),
+            pi_reply("d", 8.0),
+        ],
+    );
+    f
+}
+
+#[test]
+fn pi_counts_at_its_own_prices_and_each_reply_once() {
+    let r = pi_folder("pi").report(None);
+    assert!(close(r.value.total(), 15.0), "{:?}", r.value);
+    assert!(r.unpriced.is_empty());
+    assert_eq!((r.replies, r.sessions, r.compactions.count), (4, 1, 1));
+    let who: Vec<_> = r.actors.iter().map(|a| (&*a.name, a.runs)).collect();
+    assert_eq!(who, [("pi/reviewer", 1), ("pi/worker", 1), ("pi", 1)]);
+    let models: Vec<_> = r.models.iter().map(|m| &*m.name).collect();
+    assert_eq!(models, ["gpt-6"]);
+}
+
+#[test]
+fn what_pi_built_and_reviewed_is_one_issue() {
+    let r = pi_folder("pi-issue").report(None);
+    let [issue] = &r.issues[..] else {
+        panic!("{:?}", r.issues)
+    };
+    assert_eq!((&*issue.project, &*issue.issue), ("shop", "#12"));
+    assert!(close(issue.value.total(), 12.0));
+    assert_eq!((issue.agents, issue.reviews, issue.failed), (2, 1, 1));
+    assert!(close(r.no_issue.total(), 3.0));
+    // A test that said no is no failed call, and what a person stopped is none.
+    assert_eq!(r.checks_failed.iter().map(|w| w.count).sum::<usize>(), 1);
+    assert_eq!(&*r.failed[0].why, "error: no space");
+}
+
+#[test]
+fn a_request_pi_builds_upon_stays_with_its_own_issue() {
+    let f = pi_folder("pi-base");
+    let text = "Task: Build #20 in a clean tree at the reviewed !45.";
+    f.put(
+        &format!("{PI_MAIN}/r3/run-0/session.jsonl"),
+        &[
+            pi_session("01dd"),
+            json!({ "type": "message", "id": "u", "timestamp": NOON,
+                    "message": { "role": "user", "content": text } }),
+            pi_reply("e", 1.0),
+        ],
+    );
+    let r = f.report(None);
+    let issues: Vec<_> = r.issues.iter().map(|i| (&*i.issue, i.value.own)).collect();
+    assert_eq!(issues, [("#12", 12.0), ("#20", 1.0)]);
+}
+
+#[test]
+fn claude_code_and_pi_add_up_and_come_apart() {
+    let f = pi_folder("both");
+    f.put("p/shop/s1.jsonl", &[reply("m1", "12-cart", 1.0)]);
+    let days = f.days();
+    let r = f.report(None);
+    assert!(close(r.value.total(), 35.0));
+    let sources: Vec<_> = r.sources.iter().map(|s| &*s.name).collect();
+    assert_eq!(sources, ["Claude Code", "pi"]);
+    let issue = &r.issues[0];
+    assert!(close(issue.value.total(), 32.0), "{issue:?}");
+    let text = print::text(&r, &TimeZone::UTC);
+    assert!(text.starts_with("CLAUDE CODE AND PI, "), "{text}");
+    let alone = |s| total(&history::only(&days, s));
+    assert!(close(alone(Source::Claude), 20.0) && close(alone(Source::Pi), 15.0));
+}
+
+#[test]
+fn either_sources_days_outlive_its_transcripts_without_the_others() {
+    let f = Folder::new("apart");
+    let claude = [reply("m1", "main", 1.0), reply("m2", "main", 1.0)];
+    f.put("p/shop/s1.jsonl", &claude);
+    assert!(close(total(&f.days()), 40.0));
+    // Claude Code's are gone when pi's few are first read, on the same day.
+    fs::remove_dir_all(f.0.join("p")).unwrap();
+    f.put(
+        &format!("{PI_MAIN}.jsonl"),
+        &[pi_session("01aa"), pi_reply("a", 2.0)],
+    );
+    assert!(close(total(&f.days()), 42.0));
+    fs::remove_dir_all(f.0.join("pi")).unwrap();
+    assert!(close(total(&f.days()), 42.0));
+    assert!(close(total(&history::load(&f.0.join("history"))), 42.0));
 }

@@ -1,8 +1,9 @@
-//! What Claude Code's work went to, a file for each day.
+//! What agents' work went to, a file for each day.
 //!
 //! Claude Code deletes a transcript a year after it was last written, and
 //! reading them all takes seconds, so each day's work is kept here in small:
-//! `~/.local/state/tally/history/2026-12-28.json`. It holds facts
+//! `~/.local/state/tally/history/2026-12-28.json`, and pi's in `pi/` beside
+//! it. Apart, since either's transcripts may be gone first. It holds facts
 //! and not sums of them: a row for each session or subagent, by project,
 //! issue and model, so any span of days adds up with its sessions counted
 //! once and its medians true. Tokens are kept beside dollars, so a model that
@@ -29,6 +30,41 @@ use crate::report::{days, prices};
 /// Goes up when a day read from transcripts would come out differently, so
 /// the days whose transcripts are still there are read again.
 const VERSION: u32 = 1;
+
+/// Whose transcripts work was read from.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    #[default]
+    Claude,
+    Pi,
+}
+
+impl Source {
+    pub const ALL: [Source; 2] = [Source::Claude, Source::Pi];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Claude => "Claude Code",
+            Source::Pi => "pi",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "claude" => Some(Source::Claude),
+            "pi" => Some(Source::Pi),
+            _ => None,
+        }
+    }
+
+    fn folder(self, dir: &Path) -> PathBuf {
+        match self {
+            Source::Claude => dir.to_path_buf(),
+            Source::Pi => dir.join("pi"),
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -64,8 +100,11 @@ pub struct Work {
     pub session: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// `main`, `main/<skill>` or `agent/<kind>`.
+    /// `main`, `main/<skill>` or `agent/<kind>`; for pi `pi` or `pi/<kind>`.
     pub who: String,
+    /// Said by the folder it is kept in.
+    #[serde(skip)]
+    pub source: Source,
     pub project: String,
     /// `#123`, or `!45` when only its merge request is known.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,6 +147,8 @@ pub struct Miss {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
     pub count: usize,
+    #[serde(skip)]
+    pub source: Source,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116,6 +157,8 @@ pub struct Compaction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
     pub tokens: u64,
+    #[serde(skip)]
+    pub source: Source,
 }
 
 /// Claude Code's own total for a session, from the day it began.
@@ -192,11 +235,15 @@ fn read(dir: &Path) -> BTreeMap<String, Day> {
 
 /// The days kept in `dir`, ready to add up.
 pub fn load(dir: &Path) -> Vec<Day> {
-    settle(read(dir))
+    settle(Source::ALL.map(|source| (source, read(&source.folder(dir)))))
 }
 
-/// Brings `dir` up to date with the transcripts under `root`, and loads it.
-pub fn update(dir: &Path, root: &Path, tz: &TimeZone) -> Vec<Day> {
+/// Brings `dir` up to date with the transcripts under each root, and loads it.
+pub fn update(dir: &Path, roots: [(Source, PathBuf); 2], tz: &TimeZone) -> Vec<Day> {
+    settle(roots.map(|(source, root)| (source, renew(source, &source.folder(dir), &root, tz))))
+}
+
+fn renew(source: Source, dir: &Path, root: &Path, tz: &TimeZone) -> BTreeMap<String, Day> {
     let mut kept = read(dir);
     let from = kept
         .values()
@@ -206,7 +253,7 @@ pub fn update(dir: &Path, root: &Path, tz: &TimeZone) -> Vec<Day> {
         .unwrap_or(0);
     let span = Span { from, to: i64::MAX };
     let prior = kept.values().flat_map(|d| d.agents.clone()).collect();
-    for (name, mut day) in days::split(crate::report::collect(root, span), &prior, tz) {
+    for (name, mut day) in days::split(crate::report::collect(source, root, span), &prior, tz) {
         day.version = VERSION;
         let old = kept.get(&name);
         if old.is_some_and(|old| old.replies() > day.replies() || *old == day) {
@@ -228,7 +275,48 @@ pub fn update(dir: &Path, root: &Path, tz: &TimeZone) -> Vec<Day> {
             save_bytes(&path(dir, &day.day), &json);
         }
     }
-    settle(kept)
+    kept
+}
+
+/// `days` with the work of `source` alone. A day without any stays, so spans
+/// of days are the same whatever is looked at.
+pub fn only(days: &[Day], source: Source) -> Vec<Day> {
+    let mut days = days.to_vec();
+    for d in &mut days {
+        d.work.retain(|w| w.source == source);
+        d.misses.retain(|m| m.source == source);
+        d.compactions.retain(|c| c.source == source);
+        if source != Source::Claude {
+            d.recorded.clear();
+            d.limited.clear();
+        }
+    }
+    days
+}
+
+/// The days of every source as one list.
+fn join(kept: [(Source, BTreeMap<String, Day>); 2]) -> BTreeMap<String, Day> {
+    let mut all: BTreeMap<String, Day> = BTreeMap::new();
+    for (source, days) in kept {
+        for (name, mut day) in days {
+            day.work.iter_mut().for_each(|w| w.source = source);
+            day.misses.iter_mut().for_each(|m| m.source = source);
+            day.compactions.iter_mut().for_each(|c| c.source = source);
+            let Some(into) = all.get_mut(&name) else {
+                all.insert(name, day);
+                continue;
+            };
+            into.work.append(&mut day.work);
+            into.misses.append(&mut day.misses);
+            into.compactions.append(&mut day.compactions);
+            into.recorded.append(&mut day.recorded);
+            into.limited.append(&mut day.limited);
+            into.requests.append(&mut day.requests);
+            into.agents.append(&mut day.agents);
+            into.unread += day.unread;
+        }
+    }
+    all
 }
 
 /// The first second of `day` here.
@@ -245,8 +333,11 @@ pub fn at(t: i64, tz: &TimeZone) -> Option<(String, u8)> {
 
 /// What only all the days together say: which issue a request is for, which
 /// may be learnt after the work on it, and a price the table has since got.
-fn settle(kept: BTreeMap<String, Day>) -> Vec<Day> {
-    let mut days: Vec<Day> = kept.into_values().filter(|d| !d.day.is_empty()).collect();
+fn settle(kept: [(Source, BTreeMap<String, Day>); 2]) -> Vec<Day> {
+    let mut days: Vec<Day> = join(kept)
+        .into_values()
+        .filter(|d| !d.day.is_empty())
+        .collect();
     let requests: BTreeMap<String, String> = days.iter().flat_map(|d| d.requests.clone()).collect();
     let settle = |project: &str, issue: &mut Option<String>| {
         if let Some(i) = issue

@@ -13,7 +13,7 @@ use super::screen::{
     fg,
 };
 use super::{App, Group, Hit, View};
-use crate::history;
+use crate::history::{self, Source};
 use crate::limits;
 use crate::report::scan::Outcome;
 use crate::report::trend::{self, By, Metric, Of, Period, Series, rise};
@@ -203,6 +203,10 @@ fn head(sc: &mut Screen, app: &mut App, shown: &Shown) {
         return;
     }
     let project = app.project.as_deref().unwrap_or("all projects");
+    let project = match app.source {
+        Some(source) => format!("{} · {project}", source.name()),
+        None => project.to_owned(),
+    };
     let p = shown.now();
     let dates = if p.from == p.through {
         p.from.clone()
@@ -236,10 +240,10 @@ fn foot(sc: &mut Screen, app: &App) {
             ("↑↓", "row"),
             ("b", "day/week/month"),
         ]);
-        keys.push(("p", "project"));
+        keys.extend([("p", "project"), ("s", "Claude/pi")]);
     }
     match app.view {
-        View::Trends => keys.extend([("g", "who/project/model"), ("m", "measure")]),
+        View::Trends => keys.extend([("g", "who/project/model/source"), ("m", "measure")]),
         View::Wasted => keys.push(("g", "refused/failed/checks")),
         View::Overview => keys.push(("⏎", "trend")),
         _ => {}
@@ -475,6 +479,7 @@ fn trends(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
         (false, Group::Who, _) => (Of::Who, "Who did the work", app.metric),
         (false, Group::Project, _) => (Of::Project, "Projects", app.metric),
         (false, Group::Model, _) => (Of::Model, "Models", app.metric),
+        (false, Group::Source, _) => (Of::Source, "Claude Code and pi", app.metric),
     };
     let (what, show, short) = if wasted {
         ("", count as Show, count as Show)
@@ -880,21 +885,20 @@ fn costs(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
             sum / dearest
         };
         parts.push(vec![
-            (BLUE, part(&|w| w.starts_with("main"))),
-            (
-                VIOLET,
-                part(&|w| w.starts_with("agent") && !w.contains("reviewer")),
-            ),
-            (
-                TEAL,
-                part(&|w| w.starts_with("agent") && w.contains("reviewer")),
-            ),
+            (BLUE, part(&is_main)),
+            (VIOLET, part(&|w| !is_main(w) && !w.contains("reviewer"))),
+            (TEAL, part(&|w| !is_main(w) && w.contains("reviewer"))),
         ]);
     }
     if split > 6 {
         let at = Rect::new(body.x + label, y + 1, split - 1, parts.len());
         charts::pills(sc, at, &parts);
     }
+}
+
+/// Whether a person's own session did it, and not a subagent.
+fn is_main(who: &str) -> bool {
+    who.starts_with("main") || who == "pi"
 }
 
 /// The plan windows open now, and how full the ones before them got.
@@ -904,13 +908,15 @@ fn windows(sc: &mut Screen, app: &mut App, body: Rect) {
         ("five_hour", "5 hours", 5 * 3600),
     ];
     let mut work: Vec<(i64, f64)> = Vec::new();
-    let recent = app.days.len().saturating_sub(9);
-    for d in &app.days[recent..] {
+    let recent = app.all.len().saturating_sub(9);
+    for d in &app.all[recent..] {
         let Some(start) = history::start(&d.day, &app.tz) else {
             continue;
         };
         let mut hours = [0.0; 24];
-        for (h, usd) in d.work.iter().flat_map(|w| &w.hours) {
+        // The plan is read from Claude Code, so it is set beside its work alone.
+        let ours = d.work.iter().filter(|w| w.source == Source::Claude);
+        for (h, usd) in ours.flat_map(|w| &w.hours) {
             hours[usize::from(*h).min(23)] += usd;
         }
         work.extend((0..24).map(|h| (start + h * 3600, hours[h as usize])));
@@ -1130,6 +1136,21 @@ mod tests {
         assert_eq!(app.project, None);
         press(&mut app, "ppppp");
         assert!(press(&mut app, "p").contains("all projects"));
+    }
+
+    #[test]
+    fn claude_code_and_pi_are_looked_at_together_or_apart() {
+        let mut app = app();
+        let both = press(&mut app, "2");
+        assert!(both.contains("pi/worker") && both.contains("main/build"));
+        let claude = press(&mut app, "s");
+        assert!(claude.contains("Claude Code · all projects") && !claude.contains("pi/worker"));
+        let pi = press(&mut app, "s");
+        assert!(pi.contains("pi · all projects") && !pi.contains("main/build"));
+        // The plan is Claude's whatever is looked at.
+        let limits = press(&mut app, "5");
+        assert_eq!(limits, press(&mut app, "s"));
+        assert_eq!(press(&mut app, "2s"), both);
     }
 
     #[test]

@@ -18,7 +18,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 
-use crate::history::Day;
+use crate::history::{self, Day, Source};
 use crate::limits::Sample;
 use crate::report::scan::Outcome;
 use crate::report::trend::{By, Metric};
@@ -50,6 +50,7 @@ pub enum Group {
     Who,
     Project,
     Model,
+    Source,
 }
 
 /// What a click on a part of the screen does.
@@ -61,7 +62,10 @@ pub enum Hit {
 }
 
 pub struct App {
+    /// The days, and those with only the work looked at.
+    pub all: Vec<Day>,
     pub days: Vec<Day>,
+    pub source: Option<Source>,
     pub samples: Vec<Sample>,
     pub tz: TimeZone,
     /// Seconds since the epoch.
@@ -93,7 +97,9 @@ pub struct App {
 impl App {
     pub fn new(days: Vec<Day>, samples: Vec<Sample>, tz: TimeZone, now: i64) -> Self {
         Self {
-            days,
+            days: days.clone(),
+            all: days,
+            source: None,
             samples,
             tz,
             now,
@@ -114,6 +120,15 @@ impl App {
             table: String::new(),
             chosen: None,
         }
+    }
+
+    /// Takes in `days`, and keeps to the source looked at.
+    fn fill(&mut self, days: Vec<Day>) {
+        self.days = match self.source {
+            Some(source) => history::only(&days, source),
+            None => days.clone(),
+        };
+        self.all = days;
     }
 
     pub fn today(&self) -> Date {
@@ -187,7 +202,8 @@ impl App {
                         self.group = match self.group {
                             Group::Who => Group::Project,
                             Group::Project => Group::Model,
-                            Group::Model => Group::Who,
+                            Group::Model => Group::Source,
+                            Group::Source => Group::Who,
                         }
                     }
                     _ => return true,
@@ -224,6 +240,17 @@ impl App {
                 (self.group, self.metric) = (Group::Who, Metric::Cost);
                 self.go(View::Trends);
                 self.chosen = row;
+            }
+            // The plan's windows are Claude's whatever is looked at.
+            Key::Char('s') if self.view != View::Limits => {
+                self.source = match self.source {
+                    None => Some(Source::Claude),
+                    Some(Source::Claude) => Some(Source::Pi),
+                    Some(Source::Pi) => None,
+                };
+                let all = std::mem::take(&mut self.all);
+                self.fill(all);
+                self.row = 0;
             }
             Key::Char('y') => {
                 self.said = Some(if copy(&self.table) {
@@ -322,7 +349,8 @@ pub fn run(
                 }
             }
             if let Ok((days, samples)) = receive.try_recv() {
-                (app.days, app.samples, app.reading) = (days, samples, false);
+                app.fill(days);
+                (app.samples, app.reading) = (samples, false);
                 app.now = Zoned::now().timestamp().as_second();
                 stir = true;
             }

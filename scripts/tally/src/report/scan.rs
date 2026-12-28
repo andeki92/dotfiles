@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use super::command::{self, Call};
 use super::text;
-use crate::history::Tokens;
+use crate::history::{Source, Tokens};
 
 /// The time a report covers, in seconds since the epoch: from, up to but not to.
 #[derive(Debug, Clone, Copy)]
@@ -177,8 +177,8 @@ struct Block {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct ToolInput {
-    command: Option<Value>,
+pub(super) struct ToolInput {
+    pub command: Option<Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -212,6 +212,8 @@ pub struct Reply {
     pub skill: Option<String>,
     pub model: String,
     pub tokens: Tokens,
+    /// What it cost, where that was written down with it.
+    pub usd: Option<f64>,
     /// Each call to the advisor: its model and tokens, which the reply's
     /// own leave out.
     pub advice: Vec<(String, Tokens)>,
@@ -264,6 +266,7 @@ pub struct Agent {
 
 #[derive(Debug, Default)]
 pub struct Facts {
+    pub source: Source,
     pub agent: Option<Agent>,
     pub replies: Vec<Reply>,
     pub misses: Vec<Miss>,
@@ -276,7 +279,10 @@ pub struct Facts {
 }
 
 /// How much of a subagent's first prompt may name its issue.
-const PROMPT: usize = 1500;
+pub(super) const PROMPT: usize = 1500;
+
+/// Where pi-subagents puts copies of sessions kept elsewhere.
+const COPIES: &str = "subagent-artifacts";
 
 /// The transcripts under `root` written to since `from`, in a fixed order.
 pub fn transcripts(root: &Path, from: i64) -> Vec<PathBuf> {
@@ -292,7 +298,9 @@ pub fn transcripts(root: &Path, from: i64) -> Vec<PathBuf> {
                 continue;
             };
             if kind.is_dir() {
-                dirs.push(path);
+                if entry.file_name() != COPIES {
+                    dirs.push(path);
+                }
             } else if kind.is_file()
                 && path.extension().is_some_and(|e| e == "jsonl")
                 && modified(&entry).is_some_and(|t| t >= from)
@@ -534,6 +542,7 @@ impl Scan {
             skill,
             model,
             tokens,
+            usd: None,
             advice,
         };
         match self.index.get(&id) {
@@ -578,7 +587,7 @@ fn worktree(cwd: &str) -> Option<(&str, &str)> {
 /// The repository's folder, for a worktree of it too, and for a folder in it
 /// while that is still on disk. What is done in its scratch folder is done
 /// for it, in a clone of another repository as well.
-fn project(cwd: &str) -> String {
+pub(super) fn project(cwd: &str) -> String {
     thread_local! {
         static KNOWN: RefCell<HashMap<String, String>> = RefCell::default();
     }
@@ -597,7 +606,7 @@ fn project(cwd: &str) -> String {
 
 /// The issue a branch, or else a worktree's folder, is named after. A
 /// clone's branches are named after the other repository's.
-fn place(branch: Option<&str>, cwd: Option<&str>) -> Option<String> {
+pub(super) fn place(branch: Option<&str>, cwd: Option<&str>) -> Option<String> {
     if cwd.is_some_and(|c| c.contains(CLONES)) {
         return None;
     }

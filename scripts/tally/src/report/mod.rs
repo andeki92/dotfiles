@@ -1,12 +1,13 @@
-//! What Claude Code's work went to, over a span of days: by project, by who
-//! did it and by issue, and the calls that went to waste. Made to be read by
-//! a person, and as JSON by a session about to change a skill.
+//! What agents' work went to, over a span of days: by project, by who did it
+//! and by issue, and the calls that went to waste. Made to be read by a
+//! person, and as JSON by a session about to change a skill.
 //!
 //! It adds up the days in [`crate::history`], which come from the transcripts
-//! Claude Code keeps, and the plan windows [`crate::limits`] keeps.
+//! Claude Code and pi keep, and the plan windows [`crate::limits`] keeps.
 
 pub mod command;
 pub mod days;
+pub mod pi;
 pub mod prices;
 pub mod print;
 pub mod scan;
@@ -21,7 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use jiff::tz::TimeZone;
 use serde::Serialize;
 
-use crate::history::{self, Day, Miss, Work};
+use crate::history::{self, Day, Miss, Source, Work};
 use crate::limits::{Period, Sample, periods};
 pub use scan::Span;
 use scan::{Facts, Outcome};
@@ -125,6 +126,8 @@ pub struct Report {
     pub agreement: Agreement,
     /// By the day here, oldest first.
     pub days: Vec<Row>,
+    /// Claude Code and pi.
+    pub sources: Vec<Row>,
     pub projects: Vec<Row>,
     pub actors: Vec<Row>,
     pub models: Vec<Row>,
@@ -146,13 +149,17 @@ pub struct Report {
 }
 
 /// Reads every transcript under `root` that `span` can touch.
-pub fn collect(root: &Path, span: Span) -> Vec<Facts> {
-    read_all(&scan::transcripts(root, span.from), span)
+pub fn collect(source: Source, root: &Path, span: Span) -> Vec<Facts> {
+    let read = match source {
+        Source::Claude => scan::read,
+        Source::Pi => pi::read,
+    };
+    read_all(&scan::transcripts(root, span.from), span, read)
 }
 
 /// Side by side, since a fortnight runs to gigabytes, and returned in the
 /// order given, so a report comes out the same each time.
-fn read_all(paths: &[PathBuf], span: Span) -> Vec<Facts> {
+fn read_all(paths: &[PathBuf], span: Span, read: fn(&Path, Span) -> Facts) -> Vec<Facts> {
     let next = AtomicUsize::new(0);
     let done = Mutex::new(Vec::with_capacity(paths.len()));
     let workers = std::thread::available_parallelism().map_or(4, usize::from);
@@ -162,7 +169,7 @@ fn read_all(paths: &[PathBuf], span: Span) -> Vec<Facts> {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(path) = paths.get(i) else { break };
-                    let facts = scan::read(path, span);
+                    let facts = read(path, span);
                     done.lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .push((i, facts));
@@ -205,6 +212,7 @@ pub fn build(
     let mut sessions: HashMap<&str, f64> = HashMap::new();
     let (mut by_day, mut projects) = (Table::default(), Table::default());
     let (mut actors, mut models) = (Table::default(), Table::default());
+    let mut sources = Table::default();
     let mut limited = BTreeSet::new();
     let mut compacted = Vec::new();
     let mut recorded: HashMap<&str, &history::Recorded> = HashMap::new();
@@ -227,6 +235,7 @@ pub fn build(
             }
             *sessions.entry(&w.session).or_default() += w.usd;
             by_day.add(&d.day, w, &w.session);
+            sources.add(w.source.name(), w, &w.session);
             projects.add(&w.project, w, &w.session);
             actors.add(&w.who, w, w.run());
             models.add(&w.model, w, &w.session);
@@ -263,6 +272,7 @@ pub fn build(
     report.sessions = sessions.len();
     report.days = by_day.rows();
     report.days.sort_by(|a, b| a.name.cmp(&b.name));
+    report.sources = sources.rows();
     report.projects = projects.rows();
     report.actors = actors.rows();
     report.models = models.rows();

@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::trend::{By, Metric, Series, Trends, rise};
 use super::{Issue, Report, Row, Spread, Waste};
+use crate::history::Source;
 
 /// Rows shown of a list; the JSON has them all.
 const TOP: usize = 12;
@@ -33,7 +34,12 @@ pub fn text(r: &Report, tz: &TimeZone) -> String {
         .unwrap_or_default();
     line(
         o,
-        format!("CLAUDE CODE{whose}, {} to {} ({days})", r.from, r.through),
+        format!(
+            "{}{whose}, {} to {} ({days})",
+            named(r.sources.iter().map(|s| &*s.name)),
+            r.from,
+            r.through
+        ),
     );
     line(
         o,
@@ -43,6 +49,9 @@ pub fn text(r: &Report, tz: &TimeZone) -> String {
             r.prices_as_of
         ),
     );
+    if r.sources.iter().any(|s| s.name == Source::Pi.name()) {
+        line(o, "pi's work is at the prices pi wrote down with it".into());
+    }
     line(
         o,
         format!(
@@ -78,6 +87,9 @@ pub fn text(r: &Report, tz: &TimeZone) -> String {
     // The latest month: a longer span reads better as JSON.
     let from = r.days.len().saturating_sub(31);
     rows(o, "DAYS", &r.days[from..], total, "sessions", 31);
+    if r.sources.len() > 1 {
+        rows(o, "CLAUDE CODE AND PI", &r.sources, total, "sessions", TOP);
+    }
     rows(o, "WHO DID THE WORK", &r.actors, total, "runs", TOP);
     rows(o, "PROJECTS", &r.projects, total, "sessions", TOP);
     rows(o, "MODELS", &r.models, total, "sessions", TOP);
@@ -132,6 +144,16 @@ pub fn text(r: &Report, tz: &TimeZone) -> String {
         );
     }
     out
+}
+
+/// Whose work it is, for the first line.
+fn named<'a>(sources: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<String> = sources.map(str::to_uppercase).collect();
+    if names.is_empty() {
+        "NO WORK".into()
+    } else {
+        names.join(" AND ")
+    }
 }
 
 fn rows(o: &mut String, title: &str, rows: &[Row], total: f64, runs: &str, top: usize) {
@@ -322,7 +344,8 @@ pub fn trends(t: &Trends) -> String {
         .as_deref()
         .map(|p| format!(" in {p}"))
         .unwrap_or_default();
-    line(o, format!("CLAUDE CODE{whose}, by {}", t.by.name()));
+    let names = named(t.sources.iter().map(|s| &*s.name));
+    line(o, format!("{names}{whose}, by {}", t.by.name()));
     line(
         o,
         "at API list prices; ~ is under way or cut short, and is left out of the change".into(),
@@ -337,6 +360,9 @@ pub fn trends(t: &Trends) -> String {
     };
     let share: fn(f64) -> String = |v| format!("{:.0}%", 100.0 * v);
     trend(o, t, "COST", &t.all, Metric::Cost, money);
+    if t.sources.len() > 1 {
+        trend(o, t, "CLAUDE CODE AND PI", &t.sources, Metric::Cost, money);
+    }
     trend(o, t, "WHO DID THE WORK", &t.who, Metric::Cost, money);
     trend(o, t, "COST OF A RUN", &t.who, Metric::Each, money);
     trend(o, t, "PROJECTS", &t.projects, Metric::Cost, money);

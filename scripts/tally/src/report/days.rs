@@ -6,7 +6,7 @@ use jiff::tz::TimeZone;
 
 use super::prices;
 use super::scan::{self, Agent, At, Facts, Outcome};
-use crate::history::{Compaction, Day, Miss, Recorded, Tokens, Work, at};
+use crate::history::{Compaction, Day, Miss, Recorded, Source, Tokens, Work, at};
 
 /// A subagent's kind and the issue it was started for.
 struct Known {
@@ -78,12 +78,12 @@ pub fn split(
             let Some((day, hour)) = at(r.at.t, tz) else {
                 continue;
             };
-            let who = actor(agent.map(|(_, k)| k), r.skill.as_deref());
+            let who = actor(f.source, agent.map(|(_, k)| k), r.skill.as_deref());
             let rows = days.entry(day.clone()).or_default();
-            let own = std::iter::once((r.model, r.tokens, false));
-            let advice = r.advice.into_iter().map(|(m, t)| (m, t, true));
-            for (model, tokens, advice) in own.chain(advice) {
-                let usd = prices::cost(&model, &tokens);
+            let own = std::iter::once((r.model, r.tokens, r.usd, false));
+            let advice = r.advice.into_iter().map(|(m, t)| (m, t, None, true));
+            for (model, tokens, usd, advice) in own.chain(advice) {
+                let usd = usd.or_else(|| prices::cost(&model, &tokens));
                 let key = WorkKey {
                     session: r.at.session.clone(),
                     agent: agent.map(|(id, _)| id.to_owned()),
@@ -120,7 +120,7 @@ pub fn split(
                 } else {
                     m.why
                 },
-                who: actor(agent.map(|(_, k)| k), m.skill.as_deref()),
+                who: actor(f.source, agent.map(|(_, k)| k), m.skill.as_deref()),
                 issue: issue_at(&m.at),
                 project: m.at.project,
                 session: m.at.session,
@@ -140,6 +140,7 @@ pub fn split(
                         issue: issue_at(&c.at),
                         project: c.at.project,
                         tokens: c.tokens,
+                        source: Source::default(),
                     });
             }
         }
@@ -208,6 +209,7 @@ fn finish(day: String, rows: Rows) -> Day {
         session: k.session,
         issue: k.issue,
         count,
+        source: Source::default(),
     });
     Day {
         day,
@@ -218,11 +220,13 @@ fn finish(day: String, rows: Rows) -> Day {
 }
 
 /// Who did a thing, named the same in every list of the report.
-fn actor(agent: Option<&Known>, skill: Option<&str>) -> String {
-    match (agent, skill) {
-        (Some(k), _) => format!("agent/{}", k.kind),
-        (None, Some(skill)) => format!("main/{skill}"),
-        (None, None) => "main".into(),
+fn actor(source: Source, agent: Option<&Known>, skill: Option<&str>) -> String {
+    match (source, agent, skill) {
+        (Source::Claude, Some(k), _) => format!("agent/{}", k.kind),
+        (Source::Claude, None, Some(skill)) => format!("main/{skill}"),
+        (Source::Claude, None, None) => "main".into(),
+        (Source::Pi, Some(k), _) => format!("pi/{}", k.kind),
+        (Source::Pi, None, _) => "pi".into(),
     }
 }
 
@@ -260,13 +264,20 @@ fn link(facts: &[Facts], prior: &BTreeMap<String, String>) -> Links {
     for f in facts {
         let Some(a) = &f.agent else { continue };
         let project = f.replies.first().map_or("", |r| r.at.project.as_str());
-        // The description before the prompt, which may name others in passing.
-        for text in [&a.description, &a.prompt] {
-            if let ([issue], [request]) = (&refs(text, '#')[..], &refs(text, '!')[..]) {
-                let request = format!("{project} {request}");
-                requests.insert(a.id.clone(), (request, issue.clone()));
-                break;
-            }
+        let pair = match f.source {
+            // The description before the prompt, which may name others in passing.
+            Source::Claude => [&a.description, &a.prompt].into_iter().find_map(|text| {
+                match (&refs(text, '#')[..], &refs(text, '!')[..]) {
+                    ([issue], [request]) => Some((issue.clone(), request.clone())),
+                    _ => None,
+                }
+            }),
+            // A task also names the request its work starts from, which is
+            // another issue's: `Build #12 on the reviewed !45`.
+            Source::Pi => paired(&a.description),
+        };
+        if let Some((issue, request)) = pair {
+            requests.insert(a.id.clone(), (format!("{project} {request}"), issue));
         }
         let mut issue = None;
         let mut at = Some(a.id.as_str());
@@ -286,6 +297,21 @@ fn link(facts: &[Facts], prior: &BTreeMap<String, String>) -> Links {
         known.insert(a.id.clone(), Known { kind, issue });
     }
     Links { known, requests }
+}
+
+/// An issue and the request for it, where they are named side by side:
+/// `!45 #12`, `#12 MR !45` or `!45 for #12`.
+fn paired(text: &str) -> Option<(String, String)> {
+    const BETWEEN: [&str; 4] = ["mr", "draft", "issue", "for"];
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .filter(|w| !BETWEEN.contains(&w.to_lowercase().as_str()))
+        .collect();
+    let one = |w: &str, sigil| <[String; 1]>::try_from(refs(w, sigil)).ok().map(|[r]| r);
+    words.windows(2).find_map(|w| {
+        let either = |a, b| Some((one(a, '#')?, one(b, '!')?));
+        either(w[0], w[1]).or_else(|| either(w[1], w[0]))
+    })
 }
 
 /// The distinct `#12` or `!12` in `text`, in order.
@@ -319,5 +345,26 @@ mod tests {
         );
         assert_eq!(refs("Review !45 for #12", '!'), ["!45"]);
         assert_eq!(refs("&#39; a#1 #12ab #123456", '#'), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_request_is_for_the_issue_beside_it_and_no_other() {
+        for t in [
+            "Review !45 #12 at abc",
+            "Independent review of #12 MR !45",
+            "Fix round 1 for #12 draft !45",
+            "Review !45 for #12",
+            "Build #7 after !45 issue #12",
+        ] {
+            assert_eq!(paired(t), Some(("#12".into(), "!45".into())), "{t}");
+        }
+        for t in [
+            "Build #12 on the reviewed !45",
+            "Build issue #12 (not MR !12)",
+            "Build #12 from clean tree at ready !45",
+            "Continue !45 through review (#12 note 3)",
+        ] {
+            assert_eq!(paired(t), None, "{t}");
+        }
     }
 }

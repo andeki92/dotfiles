@@ -6,7 +6,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
 use tally::demo::demo;
-use tally::history::{self, Day};
+use tally::history::{self, Day, Source};
 use tally::report::trend::{self, By};
 use tally::report::{self, print};
 use tally::usage::{self, App};
@@ -23,10 +23,11 @@ cost, which calls went to waste, and the plan windows.";
 
 const REPORT_USAGE: &str = "\
 usage: tally report [--days N] [--since DATE] [--until DATE]
-                    [--by day|week|month] [--project NAME] [--json]
+                    [--by day|week|month] [--project NAME]
+                    [--source claude|pi] [--json]
 
-What Claude Code's work went to: by who did it, project and issue, with the
-calls that were refused or failed. The last 14 days unless told otherwise.
+What Claude Code's and pi's work went to: by who did it, project and issue, with
+the calls that were refused or failed. The last 14 days unless told otherwise.
 DATE is 2026-12-28; --until leaves that day out, so two spans that share a date
 don't overlap. --by shows how it changed instead, over the last 8 of them.
 --json prints everything, for a program.";
@@ -50,6 +51,8 @@ fn main() -> ExitCode {
             status_line(demo);
             return ExitCode::SUCCESS;
         }
+        // What the charts were opened with under the first name.
+        Some("usage") => usage(demo).map(|()| String::new()),
         _ if first_name => {
             status_line(demo);
             return ExitCode::SUCCESS;
@@ -74,10 +77,14 @@ fn main() -> ExitCode {
 /// The history, brought up to date.
 fn history() -> Result<Vec<Day>, String> {
     let state = limits::default_dir().ok_or("no home directory to keep a history in")?;
-    let root = transcripts().ok_or("no home directory to find Claude Code's transcripts in")?;
+    let claude = agent_dir("CLAUDE_CONFIG_DIR", ".claude").map(|d| d.join("projects"));
+    let pi = agent_dir("PI_CODING_AGENT_DIR", ".pi/agent").map(|d| d.join("sessions"));
+    let (Some(claude), Some(pi)) = (claude, pi) else {
+        return Err("no home directory to find transcripts in".into());
+    };
     Ok(history::update(
         &history::dir(&state),
-        &root,
+        [(Source::Claude, claude), (Source::Pi, pi)],
         &TimeZone::system(),
     ))
 }
@@ -85,7 +92,7 @@ fn history() -> Result<Vec<Day>, String> {
 fn report(args: &[String]) -> Result<String, String> {
     let today = Zoned::now().date();
     let (mut days, mut since, mut until) = (14, None, None);
-    let (mut project, mut by, mut json) = (None, None, false);
+    let (mut project, mut by, mut source, mut json) = (None, None, None, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -102,6 +109,11 @@ fn report(args: &[String]) -> Result<String, String> {
                 let v = value()?;
                 by = Some(By::parse(v).ok_or(format!("--by takes day, week or month, not {v}"))?);
             }
+            "--source" => {
+                let v = value()?;
+                let known = Source::parse(v);
+                source = Some(known.ok_or(format!("--source takes claude or pi, not {v}"))?);
+            }
             "--days" => {
                 let v = value()?;
                 days = v
@@ -113,7 +125,10 @@ fn report(args: &[String]) -> Result<String, String> {
             _ => return Err(format!("unknown argument {arg}\n\n{REPORT_USAGE}")),
         }
     }
-    let kept = history()?;
+    let mut kept = history()?;
+    if let Some(source) = source {
+        kept = history::only(&kept, source);
+    }
     let project = project.as_deref();
     if let Some(by) = by {
         let trends = trend::trends(&kept, by, 8, today, project);
@@ -175,12 +190,13 @@ fn date(s: &str) -> Result<Date, String> {
         .map_err(|_| format!("{s} is no date like 2026-12-28"))
 }
 
-fn transcripts() -> Option<PathBuf> {
-    let home = std::env::var_os("CLAUDE_CONFIG_DIR")
+/// Where an agent keeps its own files: what `variable` says, or else `folder`
+/// at home.
+fn agent_dir(variable: &str, folder: &str) -> Option<PathBuf> {
+    std::env::var_os(variable)
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude")))?;
-    Some(home.join("projects"))
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(folder)))
 }
 
 fn status_line(show: bool) {

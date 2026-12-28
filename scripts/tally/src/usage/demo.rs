@@ -1,11 +1,11 @@
-//! A made-up history, for `usage --demo`, tests and pictures of it to share.
+//! A made-up history, for `tally --demo`, tests and pictures of it to share.
 
 use std::collections::BTreeMap;
 
 use jiff::ToSpan;
 use jiff::tz::TimeZone;
 
-use crate::history::{Compaction, Day, Miss, Tokens, Work, at};
+use crate::history::{Compaction, Day, Miss, Source, Tokens, Work, at};
 use crate::limits::Sample;
 use crate::report::scan::Outcome;
 
@@ -19,6 +19,12 @@ const WHO: [(&str, &str, f64); 7] = [
     ("agent/Explore", "claude-haiku-5-5", 0.6),
     ("main/plan", "claude-opus-5-6", 2.5),
     ("agent/web-fetch", "claude-sonnet-5-6", 0.4),
+];
+/// The same for pi, which joined five weeks ago.
+const PI: [(&str, &str, f64); 3] = [
+    ("pi", "gpt-6.3-astra", 7.0),
+    ("pi/worker", "gpt-6.3-astra", 5.0),
+    ("pi/reviewer", "gpt-6.3-astra", 2.5),
 ];
 const PROJECTS: [&str; 5] = ["shop", "blog", "api", "infra", "docs"];
 const WHY: [(Outcome, &str, &str); 7] = [
@@ -92,7 +98,15 @@ pub fn days(now: i64, tz: &TimeZone) -> Vec<Day> {
             ..Day::default()
         };
         for run in 0..(busy * (0.7 + 0.6 * dice.roll())) as usize {
-            let (who, model, about) = WHO[(dice.roll() * dice.roll() * 7.5) as usize % 7];
+            let source = if n < 35 && dice.roll() < 0.25 {
+                Source::Pi
+            } else {
+                Source::Claude
+            };
+            let (who, model, about) = match source {
+                Source::Claude => WHO[(dice.roll() * dice.roll() * 7.5) as usize % 7],
+                Source::Pi => PI[dice.below(3)],
+            };
             let project = PROJECTS[(dice.roll() * dice.roll() * 5.0) as usize];
             let hour = 8 + (dice.roll() + dice.roll()) as u8 * 6 + dice.below(8) as u8;
             if n == 0 && hour > hour_now {
@@ -112,8 +126,10 @@ pub fn days(now: i64, tz: &TimeZone) -> Vec<Day> {
             let cached = 0.9 + 0.07 * age + 0.02 * dice.roll();
             let row = Work {
                 session: session.clone(),
-                agent: who.starts_with("agent").then(|| format!("a{n}-{run}")),
+                agent: (who.starts_with("agent") || who.starts_with("pi/"))
+                    .then(|| format!("a{n}-{run}")),
                 who: who.into(),
+                source,
                 project: project.into(),
                 issue: issue.clone(),
                 model: model.into(),
@@ -136,12 +152,16 @@ pub fn days(now: i64, tz: &TimeZone) -> Vec<Day> {
                 hours: BTreeMap::from([(hour, usd * 0.3)]),
                 ..row.clone()
             };
-            day.work.extend([row, advice]);
+            day.work.push(row);
+            if source == Source::Claude {
+                day.work.push(advice);
+            }
             if dice.roll() < 0.12 {
                 day.compactions.push(Compaction {
                     project: project.into(),
                     issue: issue.clone(),
                     tokens: 360_000,
+                    source,
                 });
             }
             for (i, (outcome, what, why)) in WHY.into_iter().enumerate() {
@@ -156,6 +176,7 @@ pub fn days(now: i64, tz: &TimeZone) -> Vec<Day> {
                         session: session.clone(),
                         issue: issue.clone(),
                         count: 1 + dice.below(4),
+                        source,
                     });
                 }
             }

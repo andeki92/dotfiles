@@ -1,6 +1,7 @@
 # tally
 
-What agents' work went to, kept day by day, and Claude Code's status line:
+What Claude Code's and [pi](../../config/pi/README.md)'s work went to, kept day
+by day, and Claude Code's status line:
 
 - `tally` shows the history as [charts](#charts) to look around in.
 - `tally report` gives the same as [text or JSON](#report).
@@ -79,7 +80,7 @@ green phosphor.
 
 ## Report
 
-`tally report` reads Claude Code's transcripts and says what the
+`tally report` reads Claude Code's and pi's transcripts and says what the
 work went to: by day, by who did it (the main chat, a skill in it, a kind of
 subagent), by project, model and issue, and which calls were refused or
 failed, grouped by reason. It covers the last 14 days unless told otherwise.
@@ -87,6 +88,7 @@ failed, grouped by reason. It covers the last 14 days unless told otherwise.
 ```bash
 tally report --days 30 --project acme
 tally report --since 2026-12-01 --until 2026-12-15   # the 15th left out
+tally report --source pi                             # or claude; both without it
 tally report --json | jq '.refused[:20]'             # every row
 ```
 
@@ -94,10 +96,17 @@ tally report --json | jq '.refused[:20]'             # every row
   table is in `src/report/prices.rs` with the day it was read; a model
   missing from it is named at the top and counts as $0. The advisor has a
   column of its own, since Claude Code leaves it out of a reply's usage.
+- **pi** writes what each reply cost beside it, so its dollars are its own, for
+  every provider. A compaction's summary and a call that keeps a cache warm are
+  paid for too, and count as replies. Its rows are `pi` for your own session and
+  `pi/worker` or the like for a subagent; a plain worker whose task opens by
+  asking for a review is a `pi/reviewer`.
 - **Issues** come from branch and worktree names (`123-flaky-tests`). A
   subagent often runs on the default branch, so it goes by its own
   worktree's branch, then the `#123` or `!45` it was started for, then the
   agent that started it. Work with none of these is summed as naming no issue.
+  pi doesn't write down the branch, so there it is the first `#123` or `!45` in
+  the opening sentence of a subagent's task, then the worktree's name.
 - **Failed** leaves out what a nonzero exit is for: a test, lint or build
   that says no, and a `grep` that finds nothing. Those are only counted.
 - **Plan windows** come from the status line, which writes each rise in 5H
@@ -121,7 +130,8 @@ and model, with its tokens, and which calls were wasted, but no conversation
 text. The report and the charts read those, after reading what is new since the
 newest one. The first time reads every transcript there is. The status line
 starts `tally history` in the background once a day, so days are
-kept whether or not anyone looks.
+kept whether or not anyone looks. pi's days are in `pi/` in the same folder,
+since either's transcripts may be gone before the other's.
 
 A day outlives its transcripts, and is never replaced by one with less in it.
 Delete the folder to build it again from the transcripts still there.
@@ -134,14 +144,15 @@ made-up one.
 | View | Shows |
 |---|---|
 | Overview | cost by who did the work, the projects, the hours, and what changed |
-| Trends | one skill, agent, project or model over time: its cost, cost a run, runs, replies or cache hits |
+| Trends | one skill, agent, project or model, or Claude Code beside pi, over time: its cost, cost a run, runs, replies or cache hits |
 | Issues | what each issue cost, as a dot on its last day, and what went into it |
 | Wasted | each kind of refused call, failed call or failed check, and whether it is going away |
 | Limits | the plan windows open now, where the pace so far ends, and how full the ones before got |
 
 `1` to `5` pick a view, the arrows a period and a row, and `b` goes between
 days, weeks and months. `p` narrows everything to one project (`P` goes back,
-`a` shows all). `y` copies the table on screen as Markdown, to hand to an agent
+`a` shows all), and `s` to Claude Code or pi. Limits always shows
+Claude's plan, beside Claude Code's work alone. `y` copies the table on screen as Markdown, to hand to an agent
 that is to improve a skill. The line at the bottom has the rest. A click works
 too.
 
@@ -167,10 +178,13 @@ cargo install --locked --root ~/.cargo --path .
 ```json
 "statusLine": {
   "type": "command",
-  "command": "~/.cargo/bin/tally statusline",
+  "command": "~/.cargo/bin/claude-statusline",
   "refreshInterval": 1
 }
 ```
+
+That is a link to `tally` that bootstrap makes, by the name this had first.
+`~/.cargo/bin/tally statusline` does the same without it.
 
 It belongs in user settings: a plugin cannot set the main status line.
 
