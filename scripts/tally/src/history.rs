@@ -296,7 +296,8 @@ fn renew(source: Source, dir: &Path, root: &Path, tz: &TimeZone) -> BTreeMap<Str
     // gets, and is not worth reading everything since for again.
     for day in kept
         .values_mut()
-        .filter(|d| d.version != VERSION && !d.work.is_empty())
+        // One that didn't read has version 0, and is still to be made good.
+        .filter(|d| d.version != VERSION && d.version > 0)
     {
         day.version = VERSION;
         save(day);
@@ -529,6 +530,17 @@ mod tests {
         assert_eq!(at("2026-06-01", 12), 12 * 3600);
         assert_eq!(at("2026-03-29", 12), 11 * 3600);
         assert_eq!(at("2026-10-25", 12), 13 * 3600);
+    }
+
+    #[test]
+    fn a_day_of_an_older_version_is_not_read_for_again() {
+        let dir = std::env::temp_dir().join(format!("tally-stamp-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let day = r#"{"version": 1, "day": "2026-01-01", "misses": []}"#;
+        fs::write(path(&dir, "2026-01-01"), day).unwrap();
+        renew(Source::Claude, &dir, &dir.join("none"), &TimeZone::UTC);
+        assert_eq!(read(&dir)["2026-01-01"].version, VERSION);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

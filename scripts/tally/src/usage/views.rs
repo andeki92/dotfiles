@@ -37,7 +37,10 @@ pub fn draw(app: &mut App, cols: usize, rows: usize, cell: Option<(usize, usize)
     }
     let periods = trend::periods(app.by, app.count(), &app.days, app.today());
     app.periods = periods.len();
-    app.back = app.back.min(periods.len() - 1);
+    // With nothing read yet, the period to open on is still to come.
+    if !app.days.is_empty() {
+        app.back = app.back.min(periods.len() - 1);
+    }
     let shown = Shown::new(&periods, app);
     head(&mut sc, app, &shown);
     // No larger than a picture can be, so labels and clicks stay on theirs.
@@ -84,7 +87,7 @@ impl<'a> Shown<'a> {
         Self {
             labels: periods.iter().map(label).collect(),
             whole: periods.iter().map(|p| p.whole).collect(),
-            cursor: periods.len() - 1 - app.back,
+            cursor: (periods.len() - 1).saturating_sub(app.back),
             periods,
         }
     }
@@ -871,13 +874,10 @@ fn costs(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
         }
         app.hits.push((row, Hit::Row(r)));
         let at = sc.put(body.x + 1, y, fg(colour(&i.project)), "●");
-        sc.put_in(
-            at + 1,
-            y,
-            label - 4,
-            fg(TEXT),
-            &format!("{} {}", i.project, i.issue),
-        );
+        // The project gives way: the number is what tells two issues apart.
+        let room = (label - 4).saturating_sub(i.issue.len() + 1);
+        let at = sc.put_in(at + 1, y, room, fg(TEXT), &i.project);
+        sc.put(at + 1, y, fg(TEXT), &i.issue);
         let mut x = body.x + label + split;
         for (n, ((_, wide), cell)) in NUMBERS.iter().zip(&cells).enumerate() {
             x += wide;
@@ -1163,6 +1163,35 @@ mod tests {
         let text = draw(&mut app, LEAST.0, LEAST.1, None).text();
         let names = text.lines().find(|l| l.contains("compacted")).unwrap();
         assert!(names.trim_end().ends_with("failed"), "{text}");
+    }
+
+    #[test]
+    fn a_long_project_gives_way_to_the_number_of_its_issue() {
+        let mut app = app();
+        for w in app.all.iter_mut().flat_map(|d| &mut d.work) {
+            w.project = "a-project-with-a-long-name".into();
+        }
+        app.days = app.all.clone();
+        app.go(View::Issues);
+        let text = draw(&mut app, LEAST.0, LEAST.1, None).text();
+        let row = text
+            .lines()
+            .find(|l| l.contains("a-proj") && l.contains('#'))
+            .unwrap();
+        let name = row.split_once('…').unwrap().1.split_whitespace().next();
+        assert!(
+            name.is_some_and(|n| n.len() >= 4 && n.starts_with('#')),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn it_opens_on_the_last_week_that_is_over_also_after_the_first_reading() {
+        let mut app = App::new(Vec::new(), Vec::new(), TimeZone::UTC, NOW);
+        shot(&mut app);
+        let days = demo::days(NOW, &TimeZone::UTC);
+        (app.all, app.days) = (days.clone(), days);
+        assert!(shot(&mut app).contains("2026-12-07 to 2026-12-13"));
     }
 
     #[test]

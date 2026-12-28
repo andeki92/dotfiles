@@ -127,25 +127,23 @@ const KEYS: &[&str] = &[
 /// Whether what comes after `word` may be a secret: `key`, `API_KEY:`.
 fn names_a_secret(word: &str) -> bool {
     let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    let last = word.rsplit(['_', '-', '.']).next().unwrap_or(word);
+    let last = word.rsplit(|c: char| !c.is_ascii_alphanumeric()).next();
+    let last = last.unwrap_or(word);
     ["key", "apikey", "token", "secret", "password", "bearer"]
         .iter()
         .any(|name| last.eq_ignore_ascii_case(name))
 }
 
-/// Whether `word` is long enough for a secret and was just `named` as one, by
-/// the word before it or by itself: `token=…`. Letters alone are enough here.
+/// Whether `word` may be a secret: `named` as one by the word before it and
+/// long, or by itself, as `token=…` or in an address's `?token=…`. Letters alone
+/// are enough here, and a `/` is as much part of a key as of a path.
 fn is_secret(word: &str, named: bool) -> bool {
-    let long = |s: &str| {
-        let s = s.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-        s.len() >= 16
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-+=".contains(&b))
-    };
-    named && long(word)
+    let bare = |s: &'_ str| s.trim_matches(|c: char| !c.is_ascii_alphanumeric()).len();
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"_-+=/\"'`,:;()<>[]{}".contains(&b);
+    named && bare(word) >= 16 && word.bytes().all(plain)
         || word
-            .split_once(['=', ':'])
-            .is_some_and(|(name, value)| names_a_secret(name) && long(value))
+            .match_indices(['=', ':'])
+            .any(|(at, _)| names_a_secret(&word[..at]) && bare(&word[at + 1..]) >= 8)
 }
 
 /// Whether a part of `word` is a key, or an address someone gets mail at.
@@ -256,6 +254,17 @@ mod tests {
             assert_eq!(gist(&format!("{said} {letters}")), format!("{said} …"));
         }
         assert_eq!(gist(&format!("API_KEY={letters} is wrong")), "… is wrong");
+        // With what a path has in it, too.
+        let slashes = ["abcdefgh", "IJKLMNOP", "qrstuvwx"].join("/");
+        for said in [
+            format!("secret_access_key={slashes}"),
+            format!("{{\"password\":\"{slashes}\"}}"),
+            format!("https://example.com/a/b?token={slashes}"),
+        ] {
+            assert_eq!(gist(&said), "…", "{said}");
+        }
+        assert_eq!(gist(&format!("bad key: {slashes}")), "bad key: …");
+        assert_eq!(gist("no key /u/a/b/x.rs"), "no key …/x.rs");
         assert_eq!(
             gist("unexpected token in the file"),
             "unexpected token in the file"
