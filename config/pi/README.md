@@ -9,11 +9,13 @@ repo's README. This package holds only this repo's choices.
 ```text
 config/pi/
 ├── .config/pi-sandbox/sandbox.toml   # the policy (stowed): repos, host tools, 1st bridge
+├── .local/bin/pi-jira                # project-scoped Jira host gateway (stowed)
 └── setup/                            # not stowed; scripts/pi-setup.sh installs it
     ├── packages.json                 # extra Pi packages, pinned
     ├── AGENTS.md                     # ~/.pi/agent/AGENTS.md
     ├── models.json                   # ~/.pi/agent/models.json: local models on oMLX
-    └── prompts/                      # ~/.pi/agent/prompts/
+    ├── prompts/                      # ~/.pi/agent/prompts/
+    └── skills/                       # ~/.pi/agent/skills/
 ```
 
 ## Setup
@@ -34,13 +36,12 @@ config/pi/
 
 Then `pi-sandbox verify` checks the whole thing against a real VM.
 
-From the release that adds `libexec/upgrade.mjs`, pi-sandbox keeps itself on
-its latest release: its `pi` launcher checks at most once an hour and installs
-a newer release before a session starts, and `pi-sandbox upgrade` does it now.
-Until an install has that file, re-run `scripts/pi-setup.sh` to bring it to
-the latest release. This repo pins no version, since a pin would only move a
-self-updated machine back. Pi itself follows upstream: run
-`pi update` when it says a release is out.
+From v0.4.0, pi-sandbox keeps itself on its latest release: its `pi` launcher
+checks at most once an hour and installs a newer release before a session
+starts, and `pi-sandbox upgrade` does it now. For an older install, re-run
+`scripts/pi-setup.sh` to bring it to the latest release. This repo pins no
+version, since a pin would only move a self-updated machine back. Pi itself
+follows upstream: run `pi update` when it says a release is out.
 
 ## Local models
 
@@ -69,6 +70,12 @@ so switching models is a change in oMLX, not here.
 - **`[host_commands.1st]`:** runs `1st` on the host from inside the VM, so its
   Keychain token never enters it. `self`, `auth`, `guard` and `clone` are left
   out.
+- **`pi-jira` (`~/.local/bin/pi-jira`):** optional host-side Jira Cloud
+  gateway for `[host_commands.jira]` in `sandbox.local.toml`. Reads
+  `~/.config/pi-sandbox/jira.env` (mode `0600`: `JIRA_SITE`, `JIRA_PROJECT`,
+  `JIRA_EMAIL`, `JIRA_API_TOKEN`) and hard-scopes `list`, `view`, `create`,
+  `comment`, `types` and `me` to that single project so credentials never
+  enter the VM.
 
 `pi-unsafe` runs Pi without the VM (`PI_SANDBOX_UNSAFE=1`) and says so in the
 footer.

@@ -8,3 +8,4 @@
 
 ## Git and the forge
 - Use `1st` for forge work when it is available: `1st commit check --file <msg>` before committing, `1st pr ...` for pull requests, `1st issue ...` for issues. In the sandbox it runs on the host, from inside the project.
+- Use `jira` when it is available in the sandbox (`jira list`, `jira view <KEY>`, `jira create`, `jira comment <KEY>`, `jira types`, `jira me`). It runs on the host, hard-scoped to the configured Jira project.

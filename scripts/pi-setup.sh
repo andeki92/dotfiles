@@ -120,6 +120,7 @@ else
   log "Skipped models.json: oMLX is not set up (~/.omlx/settings.json)"
 fi
 for p in "$SETUP"/prompts/*.md; do link "$p" "$AGENT_DIR/prompts/$(basename "$p")"; done
+for s in "$SETUP"/skills/*; do [[ -d "$s" ]] && link "$s" "$AGENT_DIR/skills/$(basename "$s")"; done
 
 # 4. herdr's agent-state hook
 if command -v herdr >/dev/null 2>&1; then

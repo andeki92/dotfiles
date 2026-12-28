@@ -1,5 +1,9 @@
 onboarding = false
 
+# Match the popup frame and right gutter to Catppuccin Macchiato Base.
+[theme.custom]
+panel_bg = "#24273a"
+
 [ui.sound]
 enabled = false
 
@@ -30,7 +34,7 @@ switch_ascii_input_source_in_prefix = false
 
 [keys]
 prefix = "ctrl+a"
-reload_config = ["prefix+shift+r", "ctrl+r"]
+reload_config = ["prefix+shift+r"]
 
 # Direct shortcuts, with the standard prefix bindings kept as alternatives.
 split_vertical = ["prefix+v", "ctrl+d"]
@@ -43,3 +47,9 @@ focus_pane_left = ["prefix+h", "ctrl+left"]
 focus_pane_down = ["prefix+j", "ctrl+down"]
 focus_pane_up = ["prefix+k", "ctrl+up"]
 focus_pane_right = ["prefix+l", "ctrl+right"]
+
+[[keys.command]]
+key = "ctrl+k"
+type = "plugin_action"
+command = "dotfiles.switcher.open"
+description = "Switch workspace or agent"
