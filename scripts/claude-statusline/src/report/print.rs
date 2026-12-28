@@ -4,10 +4,12 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use unicode_width::UnicodeWidthStr;
 
-use super::{Issue, Report, Row, Waste};
+use super::trend::{By, Metric, Series, Trends, rise};
+use super::{Issue, Report, Row, Spread, Waste};
 
 /// Rows shown of a list; the JSON has them all.
 const TOP: usize = 12;
@@ -16,7 +18,14 @@ pub fn text(r: &Report, tz: &TimeZone) -> String {
     let mut out = String::new();
     let o = &mut out;
     let total = r.value.total();
-    let days = counted((r.to - r.from).max(0).unsigned_abs().div_ceil(86400), "day");
+    let days = r
+        .from
+        .parse::<Date>()
+        .ok()
+        .zip(r.through.parse::<Date>().ok())
+        .and_then(|(a, b)| u64::try_from(b.since(a).ok()?.get_days()).ok())
+        .map_or(0, |d| d + 1);
+    let days = counted(days, "day");
     let whose = r
         .project
         .as_deref()
@@ -24,11 +33,7 @@ pub fn text(r: &Report, tz: &TimeZone) -> String {
         .unwrap_or_default();
     line(
         o,
-        format!(
-            "CLAUDE CODE{whose}, {} to {} ({days})",
-            day(r.from, tz),
-            day(r.to, tz)
-        ),
+        format!("CLAUDE CODE{whose}, {} to {} ({days})", r.from, r.through),
     );
     line(
         o,
@@ -41,10 +46,9 @@ pub fn text(r: &Report, tz: &TimeZone) -> String {
     line(
         o,
         format!(
-            "{}, {}, {}",
+            "{}, {}",
             counted(r.sessions as u64, "session"),
-            counted(r.replies as u64, "reply"),
-            counted(r.transcripts as u64, "transcript") + " read"
+            counted(r.replies as u64, "reply")
         ),
     );
     if r.agreement.recorded > 0.0 {
@@ -77,7 +81,7 @@ pub fn text(r: &Report, tz: &TimeZone) -> String {
     rows(o, "WHO DID THE WORK", &r.actors, total, "runs", TOP);
     rows(o, "PROJECTS", &r.projects, total, "sessions", TOP);
     rows(o, "MODELS", &r.models, total, "sessions", TOP);
-    issues(o, r, tz);
+    issues(o, r);
     wastes(o, "REFUSED: by a rule, a hook or auto mode", &r.refused);
     wastes(o, "FAILED: ran and went wrong", &r.failed);
     line(
@@ -158,7 +162,7 @@ fn rows(o: &mut String, title: &str, rows: &[Row], total: f64, runs: &str, top: 
     more(o, rows.len(), top);
 }
 
-fn issues(o: &mut String, r: &Report, tz: &TimeZone) {
+fn issues(o: &mut String, r: &Report) {
     head(o, "ISSUES");
     let (v, n) = (r.issue_value, r.issue_reviews);
     if v.count == 0 {
@@ -206,16 +210,19 @@ fn issues(o: &mut String, r: &Report, tz: &TimeZone) {
                 i.compactions,
                 i.refused,
                 i.failed,
-                span(i, tz)
+                span(i)
             ),
         );
     }
     more(o, r.issues.len(), TOP);
 }
 
-fn span(i: &Issue, tz: &TimeZone) -> String {
-    let (a, b) = (day(i.first, tz), day(i.last, tz));
-    if a == b { a } else { format!("{a} to {b}") }
+fn span(i: &Issue) -> String {
+    if i.first == i.last {
+        i.first.clone()
+    } else {
+        format!("{} to {}", i.first, i.last)
+    }
 }
 
 fn wastes(o: &mut String, title: &str, rows: &[Waste]) {
@@ -291,17 +298,110 @@ fn usd(v: f64) -> String {
     }
 }
 
-pub(super) fn day(t: i64, tz: &TimeZone) -> String {
-    stamp(t, tz, "%Y-%m-%d")
-}
-
 fn minute(t: i64, tz: &TimeZone) -> String {
-    stamp(t, tz, "%Y-%m-%d %H:%M")
-}
-
-fn stamp(t: i64, tz: &TimeZone, format: &str) -> String {
     Timestamp::from_second(t).map_or_else(
         |_| "?".into(),
-        |t| t.to_zoned(tz.clone()).strftime(format).to_string(),
+        |t| {
+            t.to_zoned(tz.clone())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        },
     )
+}
+
+/// Columns of periods that fit beside a name in 120.
+const PERIODS: usize = 8;
+
+/// The trends as tables: a column for each of the latest periods, then how
+/// the last whole one compares with the one before it.
+pub fn trends(t: &Trends) -> String {
+    let mut out = String::new();
+    let o = &mut out;
+    let whose = t
+        .project
+        .as_deref()
+        .map(|p| format!(" in {p}"))
+        .unwrap_or_default();
+    line(o, format!("CLAUDE CODE{whose}, by {}", t.by.name()));
+    line(
+        o,
+        "at API list prices; ~ is under way or cut short, and is left out of the change".into(),
+    );
+    let money: fn(f64) -> String = usd;
+    let count: fn(f64) -> String = |v| {
+        if v == 0.0 {
+            "-".into()
+        } else {
+            format!("{v:.0}")
+        }
+    };
+    let share: fn(f64) -> String = |v| format!("{:.0}%", 100.0 * v);
+    trend(o, t, "COST", &t.all, Metric::Cost, money);
+    trend(o, t, "WHO DID THE WORK", &t.who, Metric::Cost, money);
+    trend(o, t, "COST OF A RUN", &t.who, Metric::Each, money);
+    trend(o, t, "PROJECTS", &t.projects, Metric::Cost, money);
+    trend(o, t, "MODELS", &t.models, Metric::Cost, money);
+    trend(
+        o,
+        t,
+        "PROMPT READ FROM CACHE",
+        &t.all,
+        Metric::Cached,
+        share,
+    );
+
+    head(o, "COST OF AN ISSUE, where it ended");
+    let from = t.periods.len().saturating_sub(PERIODS);
+    let spreads = &t.issue_cost[from..];
+    for (name, get) in [
+        ("issues", (|s| s.count as f64) as fn(&Spread) -> f64),
+        ("median", |s| s.median),
+        ("one in ten over", |s| s.p90),
+    ] {
+        let show = if name == "issues" { count } else { money };
+        let cells: String = spreads
+            .iter()
+            .map(|s| format!("{:>9}", show(get(s))))
+            .collect();
+        line(o, format!("  {}{cells}", fit(name, 34)));
+    }
+    trend(o, t, "REFUSED", &t.refused, Metric::Calls, count);
+    trend(o, t, "FAILED", &t.failed, Metric::Calls, count);
+    out
+}
+
+fn trend(
+    o: &mut String,
+    t: &Trends,
+    title: &str,
+    rows: &[Series],
+    metric: Metric,
+    show: fn(f64) -> String,
+) {
+    head(o, title);
+    let from = t.periods.len().saturating_sub(PERIODS);
+    let heads: String = t.periods[from..]
+        .iter()
+        .map(|p| {
+            let name = match t.by {
+                By::Day => p.from[5..].to_owned(),
+                By::Week => p.name.clone(),
+                By::Month => p.from[..7].to_owned(),
+            };
+            format!("{:>9}", if p.whole { name } else { format!("~{name}") })
+        })
+        .collect();
+    line(o, format!("  {:34}{heads}{:>9}", "", "change"));
+    for s in rows.iter().take(TOP) {
+        let cells: String = s.points[from..]
+            .iter()
+            .map(|p| format!("{:>9}", p.get(metric).map_or("-".into(), show)))
+            .collect();
+        let change = s
+            .change(metric, &t.periods)
+            .and_then(rise)
+            .map_or(String::new(), |r| format!("{:+.0}%", 100.0 * r));
+        line(o, format!("  {}{cells}{change:>9}", fit(&s.name, 34)));
+    }
+    more(o, rows.len(), TOP);
 }

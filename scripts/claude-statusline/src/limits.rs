@@ -120,10 +120,11 @@ fn is_news(new: &Sample, last: &Sample) -> bool {
     new.reset >= last.reset - RESET_SLACK && new.used > last.used
 }
 
-/// Every sample kept in `dir`, oldest first. Lines that don't read are skipped.
+/// Every sample kept in `dir`, and those rex-acp kept beside it before this
+/// did, oldest first. Lines that don't read are skipped.
 pub fn load(dir: &Path) -> Vec<Sample> {
-    let mut samples: Vec<Sample> = fs::read_to_string(path(dir))
-        .unwrap_or_default()
+    let read = |p: PathBuf| fs::read_to_string(p).unwrap_or_default();
+    let mut samples: Vec<Sample> = (read(path(&dir.with_file_name("rex-acp"))) + &read(path(dir)))
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect();

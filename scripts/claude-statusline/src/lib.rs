@@ -5,6 +5,7 @@
 pub mod cache;
 pub mod demo;
 pub mod git;
+pub mod history;
 pub mod input;
 pub mod limits;
 pub mod readings;

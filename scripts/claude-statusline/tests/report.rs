@@ -3,15 +3,16 @@
 use std::fs;
 use std::path::PathBuf;
 
+use claude_statusline::history::{self, Day};
 use claude_statusline::limits::Sample;
-use claude_statusline::report::{Report, Span, build, collect, print};
+use claude_statusline::report::{Report, build, print};
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
-const SPAN: Span = Span {
-    from: 1_767_225_600, // 2026-01-01
-    to: 1_767_312_000,   // 2026-01-02
-};
+/// The one day most of these report on.
+const DAY: &str = "2026-01-01";
+/// Its first second.
+const START: i64 = 1_767_225_600;
 const NOON: &str = "2026-01-01T12:00:00Z";
 
 struct Folder(PathBuf);
@@ -34,9 +35,13 @@ impl Folder {
         self
     }
 
+    /// The history of the transcripts here, kept beside them.
+    fn days(&self) -> Vec<Day> {
+        history::update(&self.0.join("history"), &self.0.join("p"), &TimeZone::UTC)
+    }
+
     fn report(&self, project: Option<&str>) -> Report {
-        let facts = collect(&self.0, SPAN);
-        build(facts, &[], SPAN, project, SPAN.to, &TimeZone::UTC)
+        build(&self.days(), &[], (DAY, DAY), project, &TimeZone::UTC)
     }
 }
 
@@ -261,26 +266,99 @@ fn what_cannot_be_priced_or_read_is_said() {
 
 #[test]
 fn an_empty_span_still_prints() {
-    let dir = Folder::new("empty");
-    fs::create_dir_all(&dir.0).unwrap();
     let samples = [Sample {
-        t: SPAN.from + 60,
+        t: START + 60,
         window: "five_hour".into(),
         used: 0.42,
-        reset: SPAN.from + 3600,
+        reset: START + 3600,
     }];
-    let r = build(
-        collect(&dir.0, SPAN),
-        &samples,
-        SPAN,
-        None,
-        SPAN.to,
-        &TimeZone::UTC,
-    );
+    let r = build(&[], &samples, (DAY, DAY), None, &TimeZone::UTC);
     let text = print::text(&r, &TimeZone::UTC);
     assert!(
         text.contains("five_hour  resets 2026-01-01 01:00  peak  42%"),
         "{text}"
     );
     assert!(!text.contains("NaN"), "{text}");
+}
+
+/// A reply on the first, the second or the third of January.
+fn on(day: u8, id: &str, output: f64) -> Value {
+    let t = format!("2026-01-0{day}T12:00:00Z");
+    with(reply(id, "main", output), json!({"timestamp": t}))
+}
+
+fn total(days: &[Day]) -> f64 {
+    let r = build(days, &[], (DAY, "2026-01-09"), None, &TimeZone::UTC);
+    r.value.total()
+}
+
+#[test]
+fn a_history_kept_day_by_day_is_the_one_read_at_once() {
+    let (daily, once) = (Folder::new("daily"), Folder::new("once"));
+    let lines = [on(1, "a", 1.0), on(2, "b", 0.5), on(3, "c", 2.0)];
+    for n in 1..=lines.len() {
+        daily.put("p/s1.jsonl", &lines[..n]);
+        daily.days();
+    }
+    once.put("p/s1.jsonl", &lines);
+    assert_eq!(daily.days(), once.days());
+    assert!(close(total(&daily.days()), 70.0));
+}
+
+#[test]
+fn a_reply_over_midnight_stays_on_the_day_it_began() {
+    let dir = Folder::new("midnight");
+    dir.put("p/s1.jsonl", &[on(1, "a", 0.1)]);
+    dir.days();
+    dir.put("p/s1.jsonl", &[on(1, "a", 0.1), on(2, "a", 1.0)]);
+    let days = dir.days();
+    assert_eq!(days.len(), 1);
+    assert!(close(total(&days), 20.0), "once, at its last usage");
+}
+
+#[test]
+fn a_day_outlives_its_transcripts() {
+    let dir = Folder::new("outlive");
+    dir.put("p/s1.jsonl", &[on(1, "a", 1.0), on(2, "b", 1.0)]);
+    dir.put("p/s2.jsonl", &[on(2, "c", 1.0)]);
+    assert!(close(total(&dir.days()), 60.0));
+    fs::remove_file(dir.0.join("p/s1.jsonl")).unwrap();
+    assert!(
+        close(total(&dir.days()), 60.0),
+        "the second had two replies"
+    );
+    dir.put("p/s2.jsonl", &[on(2, "c", 1.0), on(3, "d", 1.0)]);
+    assert!(close(total(&dir.days()), 80.0), "and new days still come");
+}
+
+#[test]
+fn a_damaged_day_is_read_again() {
+    let dir = Folder::new("damaged");
+    dir.put("p/s1.jsonl", &[on(1, "a", 1.0), on(2, "b", 1.0)]);
+    dir.days();
+    fs::write(dir.0.join("history/2026-01-01.json"), "{half").unwrap();
+    assert!(close(total(&dir.days()), 40.0));
+}
+
+#[test]
+fn a_request_learnt_of_later_names_the_work_before_it() {
+    let dir = Folder::new("later");
+    let agent = |id: &str, day: u8, description: &str| {
+        let meta = json!({"agentType": "workflow:reviewer", "description": description});
+        dir.put(&format!("p/s1/subagents/agent-{id}.meta.json"), &[meta]);
+        dir.put(
+            &format!("p/s1/subagents/agent-{id}.jsonl"),
+            &[with(on(day, id, 1.0), json!({"isSidechain": true}))],
+        );
+    };
+    agent("first", 1, "Review !40");
+    dir.days();
+    agent("again", 2, "Review !40 for #12");
+    let days = dir.days();
+    let r = build(&days, &[], (DAY, "2026-01-02"), None, &TimeZone::UTC);
+    assert_eq!(r.issues.len(), 1, "{:?}", r.issues);
+    assert_eq!(
+        (r.issues[0].issue.as_str(), r.issues[0].reviews),
+        ("#12", 2)
+    );
 }

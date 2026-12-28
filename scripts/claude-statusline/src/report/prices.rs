@@ -4,7 +4,7 @@
 //! From <https://platform.claude.com/docs/en/about-claude/pricing>, read on
 //! [`AS_OF`]. A model missing here is counted as unpriced, never guessed.
 
-use super::scan::Usage;
+use crate::history::Tokens;
 
 pub const AS_OF: &str = "2026-12-28";
 
@@ -70,61 +70,56 @@ fn find(model: &str, prompt: u64) -> Option<Price> {
 }
 
 /// `None` for a model without a price here.
-pub fn cost(model: &str, u: &Usage) -> Option<f64> {
-    let (write_5m, write_1h) = u.writes();
-    let p = find(
-        model,
-        u.input_tokens + write_5m + write_1h + u.cache_read_input_tokens,
-    )?;
-    let sum = u.input_tokens as f64 * p.input
-        + write_5m as f64 * p.write_5m
-        + write_1h as f64 * p.write_1h
-        + u.cache_read_input_tokens as f64 * p.read
-        + u.output_tokens as f64 * p.output;
+pub fn cost(model: &str, t: &Tokens) -> Option<f64> {
+    let p = find(model, t.prompt())?;
+    let sum = t.input as f64 * p.input
+        + t.write_5m as f64 * p.write_5m
+        + t.write_1h as f64 * p.write_1h
+        + t.read as f64 * p.read
+        + t.output as f64 * p.output;
     Some(sum / 1e6)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::report::scan::CacheCreation;
 
     #[test]
     fn each_kind_of_token_has_its_own_price() {
-        let u = Usage {
-            input_tokens: 1_000_000,
-            cache_read_input_tokens: 1_000_000,
-            cache_creation: Some(CacheCreation {
-                ephemeral_5m_input_tokens: 1_000_000,
-                ephemeral_1h_input_tokens: 1_000_000,
-            }),
-            output_tokens: 1_000_000,
-            ..Usage::default()
+        let million = 1_000_000;
+        let t = Tokens {
+            input: million,
+            write_5m: million,
+            write_1h: million,
+            read: million,
+            output: million,
         };
-        assert!((cost("claude-opus-5-6", &u).unwrap() - 37.2).abs() < 1e-9);
+        assert!((cost("claude-opus-5-6", &t).unwrap() - 37.2).abs() < 1e-9);
         assert_eq!(
-            cost("claude-opus-5-6[1m]", &u),
-            cost("claude-opus-5-6-20261101", &u)
+            cost("claude-opus-5-6[1m]", &t),
+            cost("claude-opus-5-6-20261101", &t)
         );
     }
 
     #[test]
     fn a_long_prompt_costs_haiku_more() {
-        let short = Usage {
-            input_tokens: 100_000,
-            ..Usage::default()
+        let of = |input| {
+            cost(
+                "claude-haiku-5-5",
+                &Tokens {
+                    input,
+                    ..Tokens::default()
+                },
+            )
+            .unwrap()
         };
-        let long = Usage {
-            input_tokens: 200_000,
-            ..Usage::default()
-        };
-        assert!((cost("claude-haiku-5-5", &short).unwrap() - 0.01).abs() < 1e-9);
-        assert!((cost("claude-haiku-5-5", &long).unwrap() - 0.1).abs() < 1e-9);
+        assert!((of(100_000) - 0.01).abs() < 1e-9);
+        assert!((of(200_000) - 0.1).abs() < 1e-9);
     }
 
     #[test]
     fn a_model_without_a_price_is_not_guessed() {
-        assert_eq!(cost("claude-opus-9", &Usage::default()), None);
-        assert_eq!(cost("gemini", &Usage::default()), None);
+        assert_eq!(cost("claude-opus-9", &Tokens::default()), None);
+        assert_eq!(cost("gemini", &Tokens::default()), None);
     }
 }

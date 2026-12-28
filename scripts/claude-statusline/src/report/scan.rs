@@ -16,7 +16,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::command::{self, Call};
-use super::{prices, text};
+use super::text;
+use crate::history::Tokens;
 
 /// The time a report covers, in seconds since the epoch: from, up to but not to.
 #[derive(Debug, Clone, Copy)]
@@ -64,13 +65,13 @@ pub struct Iteration {
     pub kind: Option<String>,
     pub model: Option<String>,
     #[serde(flatten)]
-    pub usage: Tokens,
+    pub usage: Counts,
 }
 
 /// [`Usage`] without its iterations, which don't nest.
 #[derive(Debug, Default, Clone, PartialEq, Deserialize)]
 #[serde(default)]
-pub struct Tokens {
+pub struct Counts {
     #[serde(deserialize_with = "count")]
     input_tokens: u64,
     #[serde(deserialize_with = "count")]
@@ -82,8 +83,8 @@ pub struct Tokens {
     cache_creation: Option<CacheCreation>,
 }
 
-impl From<Tokens> for Usage {
-    fn from(t: Tokens) -> Self {
+impl From<Counts> for Usage {
+    fn from(t: Counts) -> Self {
         Usage {
             input_tokens: t.input_tokens,
             cache_creation_input_tokens: t.cache_creation_input_tokens,
@@ -101,13 +102,19 @@ fn count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
 }
 
 impl Usage {
-    /// Tokens written to the five-minute cache and to the hour's.
-    pub fn writes(&self) -> (u64, u64) {
-        match &self.cache_creation {
+    pub fn tokens(&self) -> Tokens {
+        let (write_5m, write_1h) = match &self.cache_creation {
             Some(c) if c.ephemeral_5m_input_tokens + c.ephemeral_1h_input_tokens > 0 => {
                 (c.ephemeral_5m_input_tokens, c.ephemeral_1h_input_tokens)
             }
             _ => (self.cache_creation_input_tokens, 0),
+        };
+        Tokens {
+            input: self.input_tokens,
+            write_5m,
+            write_1h,
+            read: self.cache_read_input_tokens,
+            output: self.output_tokens,
         }
     }
 }
@@ -203,14 +210,16 @@ pub struct Reply {
     pub at: At,
     pub skill: Option<String>,
     pub model: String,
-    /// At list price; `None` when the model has none here.
-    pub own: Option<f64>,
-    pub advisor: f64,
-    pub advisor_calls: u32,
-    pub advisor_model: Option<String>,
+    pub tokens: Tokens,
+    /// Each call to the advisor: its model and tokens, which the reply's
+    /// own leave out.
+    pub advice: Vec<(String, Tokens)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// A permission rule, a hook or auto mode said no.
     Refused,
@@ -260,8 +269,8 @@ pub struct Facts {
     pub compactions: Vec<Compaction>,
     /// Claude Code's own total for a session: its id, start and dollars.
     pub recorded: Vec<(String, i64, f64)>,
-    /// Plan windows that turned a request away: which, and its reset.
-    pub limited: Vec<(String, i64)>,
+    /// Plan windows that turned a request away: when, which, and its reset.
+    pub limited: Vec<(i64, String, i64)>,
     pub unread: usize,
 }
 
@@ -413,7 +422,7 @@ impl Scan {
             && q.status.as_deref() == Some("rejected")
             && let (Some(kind), Some(reset)) = (&q.rate_limit_type, q.resets_at)
         {
-            facts.limited.push((kind.clone(), reset));
+            facts.limited.push((t, kind.clone(), reset));
         }
         if let Some(agent) = &mut facts.agent
             && agent.kind.is_none()
@@ -510,28 +519,28 @@ impl Scan {
         if model == "<synthetic>" {
             return;
         }
-        let own = prices::cost(&model, &usage);
-        let (mut advisor, mut advisor_calls, mut advisor_model) = (0.0, 0, None);
-        for i in usage.iterations.into_iter().flatten() {
-            if i.kind.as_deref() == Some("advisor_message") {
-                advisor_calls += 1;
-                advisor +=
-                    prices::cost(i.model.as_deref().unwrap_or(""), &i.usage.into()).unwrap_or(0.0);
-                advisor_model = i.model;
-            }
-        }
+        let tokens = usage.tokens();
+        let advice = usage
+            .iterations
+            .into_iter()
+            .flatten()
+            .filter(|i| i.kind.as_deref() == Some("advisor_message"))
+            .map(|i| (i.model.unwrap_or_default(), Usage::from(i.usage).tokens()))
+            .collect();
         let reply = Reply {
             id: id.clone(),
             at,
             skill,
             model,
-            own,
-            advisor,
-            advisor_calls,
-            advisor_model,
+            tokens,
+            advice,
         };
         match self.index.get(&id) {
-            Some(&i) => self.replies[i] = reply,
+            // Its day is the one it began on, however late its last line.
+            Some(&i) => {
+                let began = std::mem::take(&mut self.replies[i].at);
+                self.replies[i] = Reply { at: began, ..reply };
+            }
             None => {
                 self.index.insert(id, self.replies.len());
                 self.replies.push(reply);

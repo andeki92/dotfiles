@@ -2,16 +2,18 @@
 //! did it and by issue, and the calls that went to waste. Made to be read by
 //! a person, and as JSON by a session about to change a skill.
 //!
-//! Everything comes from the transcripts Claude Code keeps, read whole each
-//! time, but for the plan windows, which only [`crate::limits`] keeps.
+//! It adds up the days in [`crate::history`], which come from the transcripts
+//! Claude Code keeps, and the plan windows [`crate::limits`] keeps.
 
 pub mod command;
+pub mod days;
 pub mod prices;
 pub mod print;
 pub mod scan;
 pub mod text;
+pub mod trend;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,9 +21,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use jiff::tz::TimeZone;
 use serde::Serialize;
 
+use crate::history::{self, Day, Miss, Work};
 use crate::limits::{Period, Sample, periods};
 pub use scan::Span;
-use scan::{Agent, At, Facts, Miss, Outcome, Reply};
+use scan::{Facts, Outcome};
 
 /// Dollars at API list prices, the advisor's apart from the reply it advised.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize)]
@@ -35,9 +38,12 @@ impl Value {
         self.own + self.advisor
     }
 
-    fn add(&mut self, r: &Reply) {
-        self.own += r.own.unwrap_or(0.0);
-        self.advisor += r.advisor;
+    pub fn add(&mut self, w: &Work) {
+        if w.advice {
+            self.advisor += w.usd;
+        } else {
+            self.own += w.usd;
+        }
     }
 }
 
@@ -47,7 +53,7 @@ pub struct Row {
     #[serde(flatten)]
     pub value: Value,
     pub replies: usize,
-    pub advisor_calls: u32,
+    pub advisor_calls: usize,
     /// Subagents for an agent's row, sessions for any other.
     pub runs: usize,
 }
@@ -67,8 +73,9 @@ pub struct Issue {
     pub compactions: usize,
     pub refused: usize,
     pub failed: usize,
-    pub first: i64,
-    pub last: i64,
+    /// The first and last day worked on.
+    pub first: String,
+    pub last: String,
 }
 
 /// Calls that went the same way for the same reason.
@@ -103,11 +110,11 @@ pub struct Agreement {
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct Report {
-    pub from: i64,
-    pub to: i64,
+    /// The first and last day covered.
+    pub from: String,
+    pub through: String,
     pub project: Option<String>,
     pub prices_as_of: &'static str,
-    pub transcripts: usize,
     pub unread_lines: usize,
     pub sessions: usize,
     pub replies: usize,
@@ -170,248 +177,214 @@ fn read_all(paths: &[PathBuf], span: Span) -> Vec<Facts> {
 
 const REVIEWER: &str = "reviewer";
 
-/// A subagent's kind and the issue it was started for.
-struct Known {
-    kind: String,
-    issue: Option<String>,
+/// The part of `days` from the day `from` through the day `through`.
+pub fn between<'a>(days: &'a [Day], from: &str, through: &str) -> &'a [Day] {
+    let a = days.partition_point(|d| d.day.as_str() < from);
+    let b = days.partition_point(|d| d.day.as_str() <= through);
+    &days[a..b.max(a)]
 }
 
-/// Who did a thing, named the same in every list of the report.
-fn actor(agent: Option<&Known>, skill: Option<&str>) -> String {
-    match (agent, skill) {
-        (Some(k), _) => format!("agent/{}", k.kind),
-        (None, Some(skill)) => format!("main/{skill}"),
-        (None, None) => "main".into(),
-    }
-}
-
-/// Sums `facts` up. `project` keeps one repository's work only.
+/// Adds `all` up from the day `from` through the day `through`. `project`
+/// keeps one repository's work only.
 pub fn build(
-    facts: Vec<Facts>,
+    all: &[Day],
     samples: &[Sample],
-    span: Span,
+    (from, through): (&str, &str),
     project: Option<&str>,
-    now: i64,
     tz: &TimeZone,
 ) -> Report {
-    let known = agents(&facts);
+    let days = between(all, from, through);
+    let ours = |p: &str| project.is_none_or(|q| p == q);
     let mut report = Report {
-        from: span.from,
-        to: span.to,
+        from: from.into(),
+        through: through.into(),
         project: project.map(Into::into),
         prices_as_of: prices::AS_OF,
-        transcripts: facts.len(),
         ..Report::default()
     };
-    let ours = |at: &At| project.is_none_or(|p| at.project == p);
-
-    let mut seen = HashSet::new();
-    let mut sessions: HashMap<String, f64> = HashMap::new();
-    let mut recorded: HashMap<String, (i64, f64)> = HashMap::new();
+    let mut sessions: HashMap<&str, f64> = HashMap::new();
+    let (mut by_day, mut projects) = (Table::default(), Table::default());
+    let (mut actors, mut models) = (Table::default(), Table::default());
     let mut limited = BTreeSet::new();
     let mut compacted = Vec::new();
-    let mut days = Table::default();
-    let mut projects = Table::default();
-    let mut actors = Table::default();
-    let mut models = Table::default();
-    let mut issues: BTreeMap<(String, String), (Issue, Heads)> = BTreeMap::new();
-    let mut refused = Wastes::default();
-    let mut failed = Wastes::default();
-    let mut checks = Wastes::default();
-
-    for f in facts {
-        report.unread_lines += f.unread;
-        let agent = f
-            .agent
-            .as_ref()
-            .and_then(|a| Some((a.id.as_str(), known.get(&a.id)?)));
-        let issue_at = |at: &At| {
-            agent
-                .and_then(|(_, k)| k.issue.clone())
-                .or_else(|| at.issue.clone())
-        };
-
-        for r in f.replies.iter().filter(|r| ours(&r.at)) {
-            // A resumed or forked session opens with a copy of the first.
-            if !seen.insert(r.id.clone()) {
-                continue;
-            }
-            report.replies += 1;
-            report.value.add(r);
-            if r.own.is_none() {
-                *report.unpriced.entry(r.model.clone()).or_default() += 1;
-            }
-            *sessions.entry(r.at.session.clone()).or_default() += r.own.unwrap_or(0.0) + r.advisor;
-            let who = actor(agent.map(|(_, k)| k), r.skill.as_deref());
-            let run = agent.map_or(r.at.session.as_str(), |(id, _)| id);
-            projects.add(&r.at.project, r, &r.at.session);
-            days.add(&print::day(r.at.t, tz), r, &r.at.session);
-            actors.add(&who, r, run);
-            models.add_as(
-                &r.model,
-                Value {
-                    own: r.own.unwrap_or(0.0),
-                    advisor: 0.0,
-                },
-                1,
-                0,
-                &r.at.session,
-            );
-            if let Some(m) = &r.advisor_model {
-                models.add_as(
-                    m,
-                    Value {
-                        own: 0.0,
-                        advisor: r.advisor,
-                    },
-                    0,
-                    r.advisor_calls,
-                    &r.at.session,
-                );
-            }
-
-            let Some(name) = issue_at(&r.at) else {
-                report.no_issue.add(r);
-                continue;
-            };
-            let (issue, heads) = issues
-                .entry((r.at.project.clone(), name.clone()))
-                .or_insert_with(|| {
-                    let new = Issue {
-                        project: r.at.project.clone(),
-                        issue: name,
-                        first: r.at.t,
-                        last: r.at.t,
-                        ..Issue::default()
-                    };
-                    (new, Heads::default())
-                });
-            issue.value.add(r);
-            *issue.by.entry(who).or_default() += r.own.unwrap_or(0.0) + r.advisor;
-            issue.first = issue.first.min(r.at.t);
-            issue.last = issue.last.max(r.at.t);
-            heads.sessions.insert(r.at.session.clone());
-            if let Some((id, k)) = agent {
-                heads.agents.insert(id.to_owned());
-                if k.kind.contains(REVIEWER) {
-                    heads.reviews.insert(id.to_owned());
-                }
+    let mut recorded: HashMap<&str, &history::Recorded> = HashMap::new();
+    for d in days {
+        report.unread_lines += d.unread;
+        limited.extend(&d.limited);
+        for (session, r) in &d.recorded {
+            let kept = recorded.entry(session).or_insert(r);
+            if r.usd > kept.usd {
+                *kept = r;
             }
         }
-
-        for m in f.misses.into_iter().filter(|m| ours(&m.at)) {
-            if !seen.insert(m.id.clone()) {
-                continue;
+        for w in d.work.iter().filter(|w| ours(&w.project)) {
+            report.value.add(w);
+            if !w.advice {
+                report.replies += w.calls;
             }
-            let on = issue_at(&m.at).and_then(|i| issues.get_mut(&(m.at.project.clone(), i)));
-            let who = actor(agent.map(|(_, k)| k), m.skill.as_deref());
-            match m.outcome {
-                Outcome::Check => checks.add(m, &who),
-                Outcome::Answer => report.answers += 1,
-                Outcome::Refused => {
-                    if let Some((i, _)) = on {
-                        i.refused += 1;
-                    }
-                    refused.add(m, &who);
-                }
-                Outcome::Failed => {
-                    if let Some((i, _)) = on {
-                        i.failed += 1;
-                    }
-                    failed.add(m, &who);
-                }
+            if w.unpriced > 0 {
+                *report.unpriced.entry(w.model.clone()).or_default() += w.unpriced;
+            }
+            *sessions.entry(&w.session).or_default() += w.usd;
+            by_day.add(&d.day, w, &w.session);
+            projects.add(&w.project, w, &w.session);
+            actors.add(&w.who, w, w.run());
+            models.add(&w.model, w, &w.session);
+            if w.issue.is_none() {
+                report.no_issue.add(w);
             }
         }
-
-        for c in f.compactions.into_iter().filter(|c| ours(&c.at)) {
-            if !seen.insert(c.id) {
-                continue;
-            }
-            compacted.push(c.tokens as f64);
-            if let Some((i, _)) = issue_at(&c.at).and_then(|i| issues.get_mut(&(c.at.project, i))) {
-                i.compactions += 1;
+        for m in d.misses.iter().filter(|m| ours(&m.project)) {
+            if m.outcome == Outcome::Answer {
+                report.answers += m.count;
             }
         }
-        limited.extend(f.limited);
-        for (id, start, usd) in f.recorded {
-            let kept = recorded.entry(id).or_insert((start, usd));
-            if usd > kept.1 {
-                *kept = (start, usd);
-            }
-        }
+        compacted.extend(
+            d.compactions
+                .iter()
+                .filter(|c| ours(&c.project))
+                .map(|c| c.tokens as f64),
+        );
     }
 
     // Claude Code keeps one sum for a whole session, so only whole ones
     // compare: every project, and nothing cut off at the end.
-    if project.is_none() && span.to >= now {
-        for (id, (start, usd)) in &recorded {
-            if span.holds(*start)
+    if project.is_none() && all.last().is_none_or(|d| d.day.as_str() <= through) {
+        for (id, r) in recorded {
+            if r.began.as_str() >= from
                 && let Some(sum) = sessions.get(id)
             {
                 report.agreement.sessions += 1;
                 report.agreement.computed += sum;
-                report.agreement.recorded += usd;
+                report.agreement.recorded += r.usd;
             }
         }
     }
     report.sessions = sessions.len();
-    report.days = days.rows();
+    report.days = by_day.rows();
     report.days.sort_by(|a, b| a.name.cmp(&b.name));
     report.projects = projects.rows();
     report.actors = actors.rows();
     report.models = models.rows();
-    report.issues = issues
-        .into_values()
-        .map(|(mut i, h)| {
-            (i.sessions, i.agents, i.reviews) = (h.sessions.len(), h.agents.len(), h.reviews.len());
-            i
-        })
-        .collect();
-    report
-        .issues
-        .sort_by(|a, b| b.value.total().total_cmp(&a.value.total()));
+    report.issues = issues(days, project);
     report.issue_value = spread(report.issues.iter().map(|i| i.value.total()));
     report.issue_reviews = spread(report.issues.iter().map(|i| i.reviews as f64));
-    report.refused = refused.rows();
-    report.failed = failed.rows();
-    report.checks_failed = checks.rows();
+    report.refused = wastes(days, Outcome::Refused, project);
+    report.failed = wastes(days, Outcome::Failed, project);
+    report.checks_failed = wastes(days, Outcome::Check, project);
     report.compactions = spread(compacted);
     report.windows = periods(samples)
         .into_iter()
-        .filter(|p| p.reset > span.from && p.peak_at < span.to)
+        .filter(|p| {
+            history::at(p.peak_at, tz).is_some_and(|(d, _)| (from..=through).contains(&d.as_str()))
+        })
         .collect();
     for (kind, _) in limited {
-        *report.limited.entry(kind).or_default() += 1;
+        *report.limited.entry(kind.clone()).or_default() += 1;
     }
     report
 }
 
-#[derive(Default)]
-struct Heads {
-    sessions: BTreeSet<String>,
-    agents: BTreeSet<String>,
-    reviews: BTreeSet<String>,
+/// The issues worked on in `days`, the dearest first.
+pub fn issues(days: &[Day], project: Option<&str>) -> Vec<Issue> {
+    #[derive(Default)]
+    struct Heads<'a> {
+        sessions: BTreeSet<&'a str>,
+        agents: BTreeSet<&'a str>,
+        reviews: BTreeSet<&'a str>,
+    }
+    let ours = |p: &str| project.is_none_or(|q| p == q);
+    let mut all: BTreeMap<(&str, &str), (Issue, Heads)> = BTreeMap::new();
+    for d in days {
+        for w in d.work.iter().filter(|w| ours(&w.project)) {
+            let Some(name) = w.issue.as_deref() else {
+                continue;
+            };
+            let (issue, heads) = all.entry((&w.project, name)).or_default();
+            issue.value.add(w);
+            *issue.by.entry(w.who.clone()).or_default() += w.usd;
+            if issue.first.is_empty() {
+                issue.first.clone_from(&d.day);
+            }
+            issue.last.clone_from(&d.day);
+            heads.sessions.insert(&w.session);
+            if let Some(id) = &w.agent {
+                heads.agents.insert(id);
+                if w.who.contains(REVIEWER) {
+                    heads.reviews.insert(id);
+                }
+            }
+        }
+    }
+    for d in days {
+        for m in &d.misses {
+            let key = (m.project.as_str(), m.issue.as_deref().unwrap_or(""));
+            if let Some((issue, _)) = all.get_mut(&key) {
+                match m.outcome {
+                    Outcome::Refused => issue.refused += m.count,
+                    Outcome::Failed => issue.failed += m.count,
+                    Outcome::Check | Outcome::Answer => {}
+                }
+            }
+        }
+        for c in &d.compactions {
+            let key = (c.project.as_str(), c.issue.as_deref().unwrap_or(""));
+            if let Some((issue, _)) = all.get_mut(&key) {
+                issue.compactions += 1;
+            }
+        }
+    }
+    let mut out: Vec<Issue> = all
+        .into_iter()
+        .map(|((project, name), (issue, h))| Issue {
+            project: project.into(),
+            issue: name.into(),
+            sessions: h.sessions.len(),
+            agents: h.agents.len(),
+            reviews: h.reviews.len(),
+            ..issue
+        })
+        .collect();
+    out.sort_by(|a, b| b.value.total().total_cmp(&a.value.total()));
+    out
+}
+
+/// The calls in `days` that ended in `outcome`, the most frequent first.
+pub fn wastes(days: &[Day], outcome: Outcome, project: Option<&str>) -> Vec<Waste> {
+    let mut all: BTreeMap<(&str, &str), (Waste, BTreeSet<&str>)> = BTreeMap::new();
+    let ours = |m: &&Miss| m.outcome == outcome && project.is_none_or(|p| m.project == p);
+    for m in days.iter().flat_map(|d| &d.misses).filter(ours) {
+        let (w, sessions) = all.entry((&m.what, &m.why)).or_default();
+        w.count += m.count;
+        *w.by.entry(m.who.clone()).or_default() += m.count;
+        sessions.insert(&m.session);
+    }
+    let mut out: Vec<Waste> = all
+        .into_iter()
+        .map(|((what, why), (w, s))| Waste {
+            what: what.into(),
+            why: why.into(),
+            sessions: s.len(),
+            ..w
+        })
+        .collect();
+    out.sort_by_key(|w| std::cmp::Reverse(w.count));
+    out
 }
 
 #[derive(Default)]
-struct Table(BTreeMap<String, (Row, BTreeSet<String>)>);
+struct Table<'a>(BTreeMap<&'a str, (Row, BTreeSet<&'a str>)>);
 
-impl Table {
-    fn add(&mut self, name: &str, r: &Reply, run: &str) {
-        let mut v = Value::default();
-        v.add(r);
-        self.add_as(name, v, 1, r.advisor_calls, run);
-    }
-
-    fn add_as(&mut self, name: &str, value: Value, replies: usize, advisor_calls: u32, run: &str) {
-        let (row, runs) = self.0.entry(name.to_owned()).or_default();
-        row.value.own += value.own;
-        row.value.advisor += value.advisor;
-        row.replies += replies;
-        row.advisor_calls += advisor_calls;
-        if !runs.contains(run) {
-            runs.insert(run.to_owned());
+impl<'a> Table<'a> {
+    fn add(&mut self, name: &'a str, w: &Work, run: &'a str) {
+        let (row, runs) = self.0.entry(name).or_default();
+        row.value.add(w);
+        if w.advice {
+            row.advisor_calls += w.calls;
+        } else {
+            row.replies += w.calls;
         }
+        runs.insert(run);
     }
 
     fn rows(self) -> Vec<Row> {
@@ -419,7 +392,7 @@ impl Table {
             .0
             .into_iter()
             .map(|(name, (row, runs))| Row {
-                name,
+                name: name.into(),
                 runs: runs.len(),
                 ..row
             })
@@ -429,42 +402,7 @@ impl Table {
     }
 }
 
-#[derive(Default)]
-struct Wastes(BTreeMap<(String, String), (Waste, BTreeSet<String>)>);
-
-impl Wastes {
-    fn add(&mut self, m: Miss, who: &str) {
-        let (w, sessions) = self
-            .0
-            .entry((m.what.clone(), m.why.clone()))
-            .or_insert_with(|| {
-                let new = Waste {
-                    what: m.what,
-                    why: m.why,
-                    ..Waste::default()
-                };
-                (new, BTreeSet::new())
-            });
-        w.count += 1;
-        sessions.insert(m.at.session);
-        *w.by.entry(who.to_owned()).or_default() += 1;
-    }
-
-    fn rows(self) -> Vec<Waste> {
-        let mut rows: Vec<Waste> = self
-            .0
-            .into_values()
-            .map(|(w, s)| Waste {
-                sessions: s.len(),
-                ..w
-            })
-            .collect();
-        rows.sort_by_key(|w| std::cmp::Reverse(w.count));
-        rows
-    }
-}
-
-fn spread(values: impl IntoIterator<Item = f64>) -> Spread {
+pub fn spread(values: impl IntoIterator<Item = f64>) -> Spread {
     let mut v: Vec<f64> = values.into_iter().collect();
     v.sort_by(f64::total_cmp);
     let at = |share: f64| v[((v.len() - 1) as f64 * share).round() as usize];
@@ -479,95 +417,9 @@ fn spread(values: impl IntoIterator<Item = f64>) -> Spread {
     }
 }
 
-/// Each subagent's kind and issue. A session that hands issues out sits on
-/// the default branch and so do its subagents' replies, so what one was
-/// started as says more than where it ran: its own worktree's branch, then
-/// the issue its description names, then its merge request's.
-fn agents(facts: &[Facts]) -> HashMap<String, Known> {
-    let all: HashMap<&str, (&Agent, &str)> = facts
-        .iter()
-        .filter_map(|f| {
-            let at = f.replies.first().map_or("", |r| r.at.project.as_str());
-            f.agent.as_ref().map(|a| (a.id.as_str(), (a, at)))
-        })
-        .collect();
-    let mut requests: HashMap<(&str, String), String> = HashMap::new();
-    for (a, project) in all.values() {
-        for text in [&a.description, &a.prompt] {
-            if let ([issue], [request]) = (&refs(text, '#')[..], &refs(text, '!')[..]) {
-                requests.insert((project, request.clone()), issue.clone());
-            }
-        }
-    }
-    let started_for = |a: &Agent, project: &str| {
-        let request = refs(&a.description, '!').into_iter().next();
-        a.worktree_branch
-            .as_deref()
-            .and_then(scan::issue_of)
-            .or_else(|| refs(&a.description, '#').into_iter().next())
-            .or_else(|| requests.get(&(project, request.clone()?)).cloned())
-            .or(request)
-            .or_else(|| {
-                <[String; 1]>::try_from(refs(&a.prompt, '#'))
-                    .ok()
-                    .map(|[i]| i)
-            })
-    };
-    facts
-        .iter()
-        .filter_map(|f| f.agent.as_ref())
-        .map(|a| {
-            let mut issue = None;
-            let mut at = Some(a.id.as_str());
-            // Subagents nest a few deep; the bound only guards a loop.
-            for _ in 0..8 {
-                let Some((up, project)) = at.and_then(|id| all.get(id)) else {
-                    break;
-                };
-                issue = started_for(up, project);
-                if issue.is_some() {
-                    break;
-                }
-                at = up.parent.as_deref();
-            }
-            let kind = a.kind.clone().unwrap_or_else(|| "unknown".into());
-            (a.id.clone(), Known { kind, issue })
-        })
-        .collect()
-}
-
-/// The distinct `#12` or `!12` in `text`, in order.
-fn refs(text: &str, sigil: char) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut before = ' ';
-    for (i, c) in text.char_indices() {
-        if c == sigil && !before.is_alphanumeric() && before != '&' {
-            let rest = &text[i + 1..];
-            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-            let ends = !rest[digits..].starts_with(|c: char| c.is_alphanumeric());
-            let name = format!("{sigil}{}", &rest[..digits]);
-            if (1..=5).contains(&digits) && ends && !out.contains(&name) {
-                out.push(name);
-            }
-        }
-        before = c;
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn issues_and_requests_are_read_from_prose() {
-        assert_eq!(
-            refs("Review !45 for #12, then #12 again (#7).", '#'),
-            ["#12", "#7"]
-        );
-        assert_eq!(refs("Review !45 for #12", '!'), ["!45"]);
-        assert_eq!(refs("&#39; a#1 #12ab #123456", '#'), Vec::<String>::new());
-    }
 
     #[test]
     fn a_spread_names_values_that_occurred() {

@@ -1,46 +1,68 @@
 use std::io::{Read, Write};
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use claude_statusline::demo::demo;
-use claude_statusline::report::{self, Span};
+use claude_statusline::history::{self, Day};
+use claude_statusline::report::trend::{self, By};
+use claude_statusline::report::{self, print};
 use claude_statusline::{Env, Input, cache, draw, limits, theme};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ToSpan};
+use jiff::{Timestamp, ToSpan, Zoned};
 
 const REPORT_USAGE: &str = "\
 usage: claude-statusline report [--days N] [--since DATE] [--until DATE]
-                                [--project NAME] [--json]
+                                [--by day|week|month] [--project NAME] [--json]
 
-What Claude Code's work went to, from its transcripts: by who did it, project
-and issue, with the calls that were refused or failed. The last 14 days unless
-told otherwise. DATE is 2026-12-28; --until leaves that day out, so two spans
-that share a date don't overlap. --json prints everything, for a program.";
+What Claude Code's work went to: by who did it, project and issue, with the
+calls that were refused or failed. The last 14 days unless told otherwise.
+DATE is 2026-12-28; --until leaves that day out, so two spans that share a date
+don't overlap. --by shows how it changed instead, over the last 8 of them.
+--json prints everything, for a program.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| a == "report") {
-        return match report(&args[1..]) {
-            Ok(text) => {
-                // A reader that stops early, such as head, is no error.
-                let _ = std::io::stdout().write_all(text.as_bytes());
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                ExitCode::from(2)
-            }
-        };
+    let result = match args.first().map(String::as_str) {
+        Some("report") => report(&args[1..]),
+        // What the status line starts once a day.
+        Some("history") => history().map(|days| {
+            let from = days.first().map_or("none yet", |d| &d.day);
+            format!("{} days kept, from {from}\n", days.len())
+        }),
+        _ => {
+            status_line();
+            return ExitCode::SUCCESS;
+        }
+    };
+    match result {
+        Ok(text) => {
+            // A reader that stops early, such as head, is no error.
+            let _ = std::io::stdout().write_all(text.as_bytes());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
     }
-    status_line();
-    ExitCode::SUCCESS
+}
+
+/// The history, brought up to date.
+fn history() -> Result<Vec<Day>, String> {
+    let state = limits::default_dir().ok_or("no home directory to keep a history in")?;
+    let root = transcripts().ok_or("no home directory to find Claude Code's transcripts in")?;
+    Ok(history::update(
+        &history::dir(&state),
+        &root,
+        &TimeZone::system(),
+    ))
 }
 
 fn report(args: &[String]) -> Result<String, String> {
-    let (now, tz) = (Timestamp::now(), TimeZone::system());
-    let (mut days, mut since, mut until, mut project, mut json) = (14, None, None, None, false);
+    let today = Zoned::now().date();
+    let (mut days, mut since, mut until) = (14, None, None);
+    let (mut project, mut by, mut json) = (None, None, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -51,8 +73,12 @@ fn report(args: &[String]) -> Result<String, String> {
             "-h" | "--help" => return Ok(format!("{REPORT_USAGE}\n")),
             "--json" => json = true,
             "--project" => project = Some(value()?.clone()),
-            "--since" => since = Some(date(value()?, &tz)?),
-            "--until" => until = Some(date(value()?, &tz)?),
+            "--since" => since = Some(date(value()?)?),
+            "--until" => until = Some(date(value()?)?),
+            "--by" => {
+                let v = value()?;
+                by = Some(By::parse(v).ok_or(format!("--by takes day, week or month, not {v}"))?);
+            }
             "--days" => {
                 let v = value()?;
                 days = v
@@ -64,49 +90,47 @@ fn report(args: &[String]) -> Result<String, String> {
             _ => return Err(format!("unknown argument {arg}\n\n{REPORT_USAGE}")),
         }
     }
-    let to = until.unwrap_or(now.as_second() + 1);
-    let span = Span {
-        from: since.unwrap_or_else(|| back(to, days)),
-        to,
-    };
-    if span.from >= span.to {
-        return Err("--since must be before --until".into());
+    let kept = history()?;
+    let project = project.as_deref();
+    if let Some(by) = by {
+        let trends = trend::trends(&kept, by, 8, today, project);
+        return if json {
+            to_json(&trends)
+        } else {
+            Ok(print::trends(&trends))
+        };
     }
-    let root = transcripts().ok_or("no home directory to find Claude Code's transcripts in")?;
-    if !root.is_dir() {
-        return Err(format!("no transcripts at {}", root.display()));
+    let through = until.map_or(Ok(today), |d| d.yesterday().map_err(|e| e.to_string()))?;
+    let from = match since {
+        Some(d) => d,
+        None => through
+            .checked_sub((days - 1).days())
+            .map_err(|e| e.to_string())?,
+    };
+    if from > through {
+        return Err("--since must be before --until".into());
     }
     let samples = limits::default_dir()
         .map(|d| limits::load(&d))
         .unwrap_or_default();
-    let report = report::build(
-        report::collect(&root, span),
-        &samples,
-        span,
-        project.as_deref(),
-        now.as_second(),
-        &tz,
-    );
+    let tz = TimeZone::system();
+    let span = (&*from.to_string(), &*through.to_string());
+    let report = report::build(&kept, &samples, span, project, &tz);
     if json {
-        return serde_json::to_string_pretty(&report)
-            .map(|s| s + "\n")
-            .map_err(|e| e.to_string());
+        to_json(&report)
+    } else {
+        Ok(print::text(&report, &tz))
     }
-    Ok(report::print::text(&report, &tz))
 }
 
-fn back(to: i64, days: i64) -> i64 {
-    Timestamp::from_second(to)
-        .ok()
-        .and_then(|t| t.checked_sub((days * 24).hours()).ok())
-        .map_or(0, Timestamp::as_second)
+fn to_json(what: &impl serde::Serialize) -> Result<String, String> {
+    serde_json::to_string_pretty(what)
+        .map(|s| s + "\n")
+        .map_err(|e| e.to_string())
 }
 
-/// The start of a day, here.
-fn date(s: &str, tz: &TimeZone) -> Result<i64, String> {
-    s.parse::<Date>()
-        .and_then(|d| d.to_zoned(tz.clone()))
-        .map(|z| z.timestamp().as_second())
+fn date(s: &str) -> Result<Date, String> {
+    s.parse()
         .map_err(|_| format!("{s} is no date like 2026-12-28"))
 }
 
@@ -142,6 +166,7 @@ fn status_line() {
     println!("{}", draw(&input, &env, &cache::default_dir()));
     if let Some(dir) = limits::default_dir() {
         limits::record(input.rate_limits.as_ref(), &dir, env.now.as_second());
+        history::refresh(&dir);
     }
 }
 
