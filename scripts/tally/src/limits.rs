@@ -40,9 +40,8 @@ pub struct Sample {
     pub reset: i64,
 }
 
-/// What this program was called first, and still is to some: the folder its
-/// readings may be in, and the name a status line may run it by.
-pub const FIRST_NAME: &str = "claude-statusline";
+/// What this program was called first, and so the folder its readings may be in.
+const FIRST_NAME: &str = "claude-statusline";
 
 /// Where what must outlast a reboot is kept. Readings kept under the first
 /// name move here once.

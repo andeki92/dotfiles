@@ -72,7 +72,7 @@
   "disableArtifact": true,
   "statusLine": {
     "type": "command",
-    "command": "~/.cargo/bin/claude-statusline",
+    "command": "~/.cargo/bin/tally statusline",
     "refreshInterval": 1
   },
   "enabledPlugins": {

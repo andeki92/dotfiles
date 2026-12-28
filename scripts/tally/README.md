@@ -7,9 +7,6 @@ by day, and Claude Code's status line:
 - `tally report` gives the same as [text or JSON](#report).
 - `tally statusline` draws the [status line](#status-line).
 
-It was called `claude-statusline` first. Run by that name with no command, it
-still draws the status line.
-
 ## Status line
 
 In the manner of a 1970s mission console: colour on dark, block gauges with a
@@ -178,13 +175,10 @@ cargo install --locked --root ~/.cargo --path .
 ```json
 "statusLine": {
   "type": "command",
-  "command": "~/.cargo/bin/claude-statusline",
+  "command": "~/.cargo/bin/tally statusline",
   "refreshInterval": 1
 }
 ```
-
-That is a link to `tally` that bootstrap makes, by the name this had first.
-`~/.cargo/bin/tally statusline` does the same without it.
 
 It belongs in user settings: a plugin cannot set the main status line.
 

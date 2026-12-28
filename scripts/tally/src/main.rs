@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use jiff::civil::Date;
@@ -33,12 +33,7 @@ don't overlap. --by shows how it changed instead, over the last 8 of them.
 --json prints everything, for a program.";
 
 fn main() -> ExitCode {
-    let mut args = std::env::args();
-    // Settings may still run the status line by the name this had first.
-    let first_name = args
-        .next()
-        .is_some_and(|name| Path::new(&name).file_name() == Some(limits::FIRST_NAME.as_ref()));
-    let args: Vec<String> = args.collect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let demo = args.iter().any(|a| a == "--demo");
     let result = match args.first().map(String::as_str) {
         Some("report") => report(&args[1..]),
@@ -48,12 +43,6 @@ fn main() -> ExitCode {
             format!("{} days kept, from {from}\n", days.len())
         }),
         Some("statusline") => {
-            status_line(demo);
-            return ExitCode::SUCCESS;
-        }
-        // What the charts were opened with under the first name.
-        Some("usage") => usage(demo).map(|()| String::new()),
-        _ if first_name => {
             status_line(demo);
             return ExitCode::SUCCESS;
         }

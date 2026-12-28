@@ -326,15 +326,11 @@ run "$SCRIPTS/installers.sh" || warn "an installer failed: see above"
 
 # settings.json runs it from ~/.cargo/bin, whatever cargo's own home is. Cargo
 # rebuilds only what changed, so a pull that leaves the crate alone costs
-# nothing here. The link is for settings that run the status line by the name
-# tally had first.
+# nothing here.
 step "tally: Claude Code's status line and the usage charts"
 if (( dry )) || command -v cargo >/dev/null 2>&1; then
-  if run cargo install --quiet --locked --root "$HOME/.cargo" --path "$SCRIPTS/tally"; then
-    run ln -sfn tally "$HOME/.cargo/bin/claude-statusline"
-  else
+  run cargo install --quiet --locked --root "$HOME/.cargo" --path "$SCRIPTS/tally" ||
     warn "tally didn't build: see above. Any earlier build stays in place."
-  fi
 else
   warn "cargo not found: Claude Code has no status line until the rust role is on (scripts/roles.sh), then run this again"
 fi
