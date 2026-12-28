@@ -17,11 +17,17 @@ from pathlib import Path
 CTL = Path(__file__).with_name("worktree-sweepctl")
 
 # "loaded" stands for the job being loaded; each line in "fail" makes one
-# bootstrap fail.
+# bootstrap fail. A kickstart moves "kick" to "states", and each print then
+# shows its next line as the job's state until none is left.
 LAUNCHCTL = """#!/bin/sh
 cd "$FAKE_LAUNCHD" || exit 1
 case "$1" in
-  print) [ -e loaded ] ;;
+  print)
+    [ -e loaded ] || exit 1
+    state="not running"
+    if [ -s states ]; then state=$(head -1 states); sed 1d states >rest; mv rest states; fi
+    printf '\\tstate = %s\\n\\t\\tstate = active\\n' "$state" ;;
+  kickstart) if [ -e kick ]; then mv kick states; fi ;;
   bootout) rm -f loaded ;;
   bootstrap)
     if [ -s fail ]; then sed 1d fail >rest; mv rest fail; echo "Bootstrap failed: 5" >&2; exit 5; fi
@@ -113,6 +119,14 @@ class Ctl(unittest.TestCase):
         self.assertNotIn("the previous job and its code are back", out)
         self.assertEqual(self.job_files(), before)
         self.assertEqual(list((self.home / ".local/state/worktree-sweep").glob("install.*")), [])
+
+    def test_run_waits_while_launchd_starts_the_job(self):
+        self.install("--root", str(self.root))
+        (self.launchd / "kick").write_text("spawn scheduled\nxpcproxy\nrunning\nrunning\nrunning\n")
+        code, out = self.ctl("run")
+        self.assertEqual(code, 0, out)
+        self.assertIn("state = not running", out)
+        self.assertNotIn("xpcproxy", out)
 
     def test_failed_first_install_leaves_nothing(self):
         self.fail_bootstraps(1)

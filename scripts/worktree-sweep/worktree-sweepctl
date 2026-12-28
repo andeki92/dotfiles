@@ -210,7 +210,14 @@ PLIST
 }
 
 loaded() { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
-running() { launchctl print "$DOMAIN/$LABEL" 2>/dev/null | grep -q '^[[:space:]]*state = running'; }
+
+# Busy in any state but "not running": launchd shows a job it is still starting
+# as xpcproxy or spawn scheduled. The job's own state is the first one printed.
+running() {
+  local out state='state = ([a-z ]+)'
+  out="$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null)" || return 1
+  [[ "$out" =~ $state && "${BASH_REMATCH[1]}" != "not running" ]]
+}
 
 wait_idle() {
   local i
@@ -370,11 +377,11 @@ cmd_run() {
   echo "started through launchd; waiting for it to end..."
   sleep 1
   local i
-  for ((i = 0; i < 900; i++)); do
-    running || break
+  for ((i = 0; i < 1800; i++)); do
+    running || { cmd_status; return; }
     sleep 1
   done
-  cmd_status
+  die "still running after 30 minutes; see: $(basename "$0") status"
 }
 
 cmd_report() {
