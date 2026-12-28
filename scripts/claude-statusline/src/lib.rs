@@ -14,6 +14,7 @@ pub mod report;
 pub mod run;
 pub mod theme;
 pub mod transcript;
+pub mod usage;
 
 use std::path::Path;
 

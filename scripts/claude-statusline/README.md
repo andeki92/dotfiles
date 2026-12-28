@@ -94,8 +94,53 @@ claude-statusline report --json | jq '.refused[:20]'             # every row
   `XDG_STATE_HOME` if set). Claude Code keeps no history of them, so it
   starts the day this version is installed.
 
+`--by day`, `--by week` or `--by month` puts periods side by side instead, with
+how the last whole one changed from the one before. A period under way, or cut
+short by where the history starts, is marked `~` and never compared.
+
 No conversation text is in it, but a reason is a line of a program's output
 with numbers, ids and folders blanked, so read one before you share it.
+
+### The history
+
+Claude Code deletes transcripts after `cleanupPeriodDays`, and reading months
+of them takes a while. So each day is kept as a small file in
+`~/.local/state/claude-statusline/history/`: who did what work, on which issue
+and model, with its tokens, and which calls were wasted, but no conversation
+text. `report` and `usage` read those, after reading what is new since the
+newest one. The first time reads every transcript there is. The status line
+starts `claude-statusline history` in the background once a day, so days are
+kept whether or not anyone looks.
+
+A day outlives its transcripts, and is never replaced by one with less in it.
+Delete the folder to build it again from the transcripts still there.
+
+## Usage
+
+`claude-statusline usage` shows the history as charts to look around in;
+`--demo` shows a made-up one.
+
+| View | Shows |
+|---|---|
+| Overview | cost by who did the work, the projects, the hours, and what changed |
+| Trends | one skill, agent, project or model over time: its cost, cost a run, runs, replies or cache hits |
+| Issues | what each issue cost, as a dot on its last day, and what went into it |
+| Wasted | each kind of refused call, failed call or failed check, and whether it is going away |
+| Limits | the plan windows open now, where the pace so far ends, and how full the ones before got |
+
+`1` to `5` pick a view, the arrows a period and a row, and `b` goes between
+days, weeks and months. `p` narrows everything to one project (`P` goes back,
+`a` shows all). `y` copies the table on screen as Markdown, to hand to an agent
+that is to improve a skill. The line at the bottom has the rest. A click works
+too.
+
+It opens on the last whole period, the newest that can be compared. The
+charts are pictures where the terminal takes them by the Kitty graphics
+protocol with placeholders (Rex, Ghostty, Kitty), and half blocks elsewhere.
+`CLAUDE_USAGE_GRAPHICS=0` or `=1` decides it by hand.
+
+In Rex, `cmd+u` opens it over the tab and closes it again
+([config/rex](../../config/rex/README.md)).
 
 ## Install
 
@@ -130,6 +175,7 @@ stopped, saved per session under `$TMPDIR/claude-statusline/`.
 cargo test
 cargo clippy --all-targets -- -D warnings
 claude-statusline --demo
+cargo run -q -- usage --demo
 NO_COLOR=1 COLUMNS=100 cargo run -q < tests/fixtures/full.json
 ```
 

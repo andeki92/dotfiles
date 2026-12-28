@@ -26,7 +26,7 @@ use crate::input::{RateLimits, Window};
 const FIVE_HOUR: (&str, i64) = ("five_hour", 5 * 3600);
 const SEVEN_DAY: (&str, i64) = ("seven_day", 7 * 86400);
 /// Resets this close together are one window: the time sent wavers.
-const RESET_SLACK: i64 = 900;
+pub const RESET_SLACK: i64 = 900;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sample {

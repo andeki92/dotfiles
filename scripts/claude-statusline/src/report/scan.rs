@@ -5,6 +5,7 @@
 //! counted, not fatal. No conversation text leaves here, only the first line
 //! of a failure or a refusal, shortened (see [`super::text::gist`]).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -562,22 +563,36 @@ fn opening(content: Option<&Content>) -> String {
     text.chars().take(PROMPT).collect()
 }
 
-const WORKTREES: &str = "/.claude/worktrees/";
 /// Where a checkout's throwaway work goes, and clones of other repositories.
 const SCRATCH: &str = "/.scratch/";
 const CLONES: &str = "/.scratch/repos/";
 
-/// The repository's folder, for a worktree of it too. What is done in its
-/// scratch folder is done for it, in a clone of another repository as well.
+/// Where worktrees are kept in a repository, by one tool or another.
+const WORKTREES: [&str; 3] = ["/.claude/worktrees/", "/.worktrees/", "/worktrees/"];
+
+/// `cwd` as the repository and what follows in its folder of worktrees.
+fn worktree(cwd: &str) -> Option<(&str, &str)> {
+    WORKTREES.iter().find_map(|w| cwd.split_once(w))
+}
+
+/// The repository's folder, for a worktree of it too, and for a folder in it
+/// while that is still on disk. What is done in its scratch folder is done
+/// for it, in a clone of another repository as well.
 fn project(cwd: &str) -> String {
-    let root = cwd.split(SCRATCH).next().unwrap_or(cwd);
-    let root = root.split(WORKTREES).next().unwrap_or(root);
-    let name = root.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    if name.is_empty() {
-        "?".into()
-    } else {
-        name.into()
+    thread_local! {
+        static KNOWN: RefCell<HashMap<String, String>> = RefCell::default();
     }
+    if let Some(name) = KNOWN.with_borrow(|k| k.get(cwd).cloned()) {
+        return name;
+    }
+    let root = cwd.split(SCRATCH).next().unwrap_or(cwd);
+    let root = worktree(root).map_or(root, |(repo, _)| repo);
+    let root = Path::new(root);
+    let repo = root.ancestors().find(|p| p.join(".git").is_dir());
+    let name = repo.unwrap_or(root).file_name();
+    let name = name.map_or("?".into(), |n| n.to_string_lossy().into_owned());
+    KNOWN.with_borrow_mut(|k| k.insert(cwd.into(), name.clone()));
+    name
 }
 
 /// The issue a branch, or else a worktree's folder, is named after. A
@@ -587,7 +602,7 @@ fn place(branch: Option<&str>, cwd: Option<&str>) -> Option<String> {
         return None;
     }
     let folder = cwd
-        .and_then(|c| c.split_once(WORKTREES))
+        .and_then(worktree)
         .map(|(_, rest)| rest.split('/').next().unwrap_or(""));
     branch
         .and_then(issue_of)
@@ -641,6 +656,8 @@ mod tests {
         let clone = "/u/code/acme/.scratch/repos/other/.claude/worktrees/7-cart";
         assert_eq!(project(clone), "acme");
         assert_eq!(place(Some("7-cart"), Some(clone)), None);
+        assert_eq!(project("/u/code/acme/worktrees/42-cart/docs"), "acme");
+        assert_eq!(project("/u/code/acme/.worktrees/42"), "acme");
         assert_eq!(project("/u/code/acme/"), "acme");
         assert_eq!(project(""), "?");
     }

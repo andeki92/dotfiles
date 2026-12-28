@@ -131,6 +131,8 @@ program ([its README](scripts/claude-statusline/README.md)). Bootstrap builds
 it into `~/.cargo/bin` where cargo is installed, so a pull that changes it
 reaches the machine with the rest. `claude-statusline report` says what the
 last two weeks of Claude Code work went to, and which calls were wasted.
+`claude-statusline usage` (`cmd+u` in Rex) shows that over days, weeks and
+months as charts, from a history it keeps.
 
 ## Portability rules
 
