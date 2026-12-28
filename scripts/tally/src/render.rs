@@ -408,8 +408,11 @@ fn header(input: &Input, branch: Option<&str>, edge: usize, env: &Env) -> Line {
         let s = ms / 1000;
         format!("T+{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     });
+    // A long name gives way to the model beside it, and both to the edge.
+    let room = edge.saturating_sub(2 + 5 + 4);
+    let model = truncate(&input.model_label(), room.saturating_sub(6).max(1));
     let name = input.project_name().to_uppercase();
-    let model = input.model_label();
+    let name = truncate(&name, room.saturating_sub(model.width()).max(1));
     let lamps = readings::lamps(input, env.now);
 
     // Master caution: any alert lamp turns the plate red.

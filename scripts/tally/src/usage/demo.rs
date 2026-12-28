@@ -158,6 +158,7 @@ pub fn days(now: i64, tz: &TimeZone) -> Vec<Day> {
             }
             if dice.roll() < 0.12 {
                 day.compactions.push(Compaction {
+                    session: session.clone(),
                     project: project.into(),
                     issue: issue.clone(),
                     tokens: 360_000,

@@ -84,7 +84,8 @@ pub fn periods(by: By, count: usize, days: &[Day], today: Date) -> Vec<Period> {
     let first = days
         .first()
         .and_then(|d| d.day.parse().ok())
-        .unwrap_or(today);
+        // A clock that was ahead may have left only days still to come.
+        .map_or(today, |first: Date| first.min(today));
     let now = by.start(today);
     let mut out: Vec<Period> = (0..count.max(1) as i64)
         .map(|n| by.step(now, -n))
@@ -348,6 +349,14 @@ mod tests {
             ]
         );
         assert_eq!(p[1].through, "2026-12-13");
+    }
+
+    #[test]
+    fn days_still_to_come_leave_the_period_today_is_in() {
+        let days = [day("2027-01-20", "a", 1.0)];
+        for by in [By::Day, By::Week, By::Month] {
+            assert_eq!(periods(by, 10, &days, date(2026, 12, 21)).len(), 1);
+        }
     }
 
     #[test]

@@ -245,6 +245,27 @@ fn every_width_fills_the_terminal_on_one_grid() {
 }
 
 #[test]
+fn a_long_project_name_never_passes_the_edge() {
+    let long = FULL.replace(
+        r#""name": "acme""#,
+        r#""name": "a-repository-with-a-very-long-name-that-goes-on""#,
+    );
+    let input = Input::parse(&long).unwrap();
+    for columns in 20..=200 {
+        let panel = strip_ansi(&draw(&input, &env(columns, false), &cache_dir()));
+        let header = panel.lines().next().unwrap();
+        assert!(
+            header.width() <= panel_width(columns),
+            "at {columns}: {header:?}"
+        );
+        assert!(
+            columns < 40 || header.contains("OPUS 5.5"),
+            "at {columns}: {header:?}"
+        );
+    }
+}
+
+#[test]
 fn colour_does_not_move_anything() {
     let lines = [skill("grill", 16_000), skill("implement", 30_000)];
     for columns in [50, 80, 160] {

@@ -45,16 +45,49 @@ struct Rows {
     rest: Day,
 }
 
-/// The days `facts` cover. `prior` has the issues of subagents from days
-/// already kept, for one whose parent these facts leave out.
-pub fn split(
-    facts: Vec<Facts>,
-    prior: &BTreeMap<String, String>,
-    tz: &TimeZone,
-) -> BTreeMap<String, Day> {
-    let Links { known, requests } = link(&facts, prior);
+/// What the days already kept know of transcripts the facts may leave out.
+#[derive(Default)]
+pub struct Prior {
+    /// The issue each subagent was started for, for one whose parent is.
+    pub issues: BTreeMap<String, String>,
+    /// [`Day::copied`].
+    pub copied: BTreeMap<String, String>,
+}
+
+/// Which run each reply, miss and compaction counts for: a resumed or forked
+/// session opens with a copy of the first.
+struct Seen<'a> {
+    by: HashMap<String, String>,
+    copied: &'a BTreeMap<String, String>,
+    /// The runs there are transcripts of.
+    here: HashSet<String>,
+}
+
+impl Seen<'_> {
+    /// Whether `id` counts for `run`. A copy is noted in `day`.
+    fn first(&mut self, id: String, run: &str, day: &mut Day) -> bool {
+        let gone = |by: &&String| !self.here.contains(*by);
+        let before = self.by.get(&id);
+        let Some(by) = before.or_else(|| self.copied.get(&id).filter(gone)) else {
+            self.by.insert(id, run.to_owned());
+            return true;
+        };
+        if by != run {
+            day.copied.insert(id, by.clone());
+        }
+        false
+    }
+}
+
+/// The days `facts` cover.
+pub fn split(facts: Vec<Facts>, prior: &Prior, tz: &TimeZone) -> BTreeMap<String, Day> {
+    let Links { known, requests } = link(&facts, &prior.issues);
     let mut days: BTreeMap<String, Rows> = BTreeMap::new();
-    let mut seen = HashSet::new();
+    let mut seen = Seen {
+        by: HashMap::new(),
+        copied: &prior.copied,
+        here: facts.iter().flat_map(runs).collect(),
+    };
     let mut recorded = Vec::new();
     // The last day each session worked, where its running total belongs.
     let mut ends: HashMap<String, String> = HashMap::new();
@@ -70,16 +103,16 @@ pub fn split(
                 .or_else(|| at.issue.clone())
         };
         let mut end = None;
+        let run = |at: &At| f.agent.as_ref().map_or(&at.session, |a| &a.id).clone();
         for r in f.replies {
-            // A resumed or forked session opens with a copy of the first.
-            if !seen.insert(r.id) {
-                continue;
-            }
             let Some((day, hour)) = at(r.at.t, tz) else {
                 continue;
             };
-            let who = actor(f.source, agent.map(|(_, k)| k), r.skill.as_deref());
             let rows = days.entry(day.clone()).or_default();
+            if !seen.first(r.id, &run(&r.at), &mut rows.rest) {
+                continue;
+            }
+            let who = actor(f.source, agent.map(|(_, k)| k), r.skill.as_deref());
             let own = std::iter::once((r.model, r.tokens, r.usd, false));
             let advice = r.advice.into_iter().map(|(m, t)| (m, t, None, true));
             for (model, tokens, usd, advice) in own.chain(advice) {
@@ -108,7 +141,8 @@ pub fn split(
             let Some((day, _)) = at(m.at.t, tz) else {
                 continue;
             };
-            if !seen.insert(m.id) {
+            let rows = days.entry(day).or_default();
+            if !seen.first(m.id, &run(&m.at), &mut rows.rest) {
                 continue;
             }
             let key = MissKey {
@@ -125,23 +159,21 @@ pub fn split(
                 project: m.at.project,
                 session: m.at.session,
             };
-            *days.entry(day).or_default().misses.entry(key).or_default() += 1;
+            *rows.misses.entry(key).or_default() += 1;
         }
         for c in f.compactions {
             let Some((day, _)) = at(c.at.t, tz) else {
                 continue;
             };
-            if seen.insert(c.id) {
-                days.entry(day)
-                    .or_default()
-                    .rest
-                    .compactions
-                    .push(Compaction {
-                        issue: issue_at(&c.at),
-                        project: c.at.project,
-                        tokens: c.tokens,
-                        source: Source::default(),
-                    });
+            let rest = &mut days.entry(day).or_default().rest;
+            if seen.first(c.id, &run(&c.at), rest) {
+                rest.compactions.push(Compaction {
+                    issue: issue_at(&c.at),
+                    session: c.at.session,
+                    project: c.at.project,
+                    tokens: c.tokens,
+                    source: Source::default(),
+                });
             }
         }
         for (t, kind, reset) in f.limited {
@@ -175,6 +207,14 @@ pub fn split(
     days.into_iter()
         .map(|(day, rows)| (day.clone(), finish(day, rows)))
         .collect()
+}
+
+/// Whose transcript `f` was read from.
+fn runs(f: &Facts) -> Vec<String> {
+    match &f.agent {
+        Some(agent) => vec![agent.id.clone()],
+        None => f.replies.iter().map(|r| r.at.session.clone()).collect(),
+    }
 }
 
 fn add(row: &mut Work, usd: Option<f64>, tokens: Tokens, hour: u8) {

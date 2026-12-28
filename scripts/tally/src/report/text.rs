@@ -92,7 +92,15 @@ fn gist(said: &str) -> String {
     let line = line
         .trim_start_matches("<tool_use_error>")
         .trim_end_matches("</tool_use_error>");
-    let words: Vec<String> = line.split_whitespace().map(blank).collect();
+    let mut named = false;
+    let words: Vec<String> = line
+        .split_whitespace()
+        .map(|word| {
+            let secret = is_secret(word, named);
+            named = names_a_secret(word);
+            if secret { "…".into() } else { blank(word) }
+        })
+        .collect();
     let line = words.join(" ");
     if line.chars().count() <= LONG {
         return line;
@@ -100,7 +108,67 @@ fn gist(said: &str) -> String {
     line.chars().take(LONG - 1).chain(['…']).collect()
 }
 
+/// How keys begin that say whose they are. Some are shorter than [`OPAQUE`].
+const KEYS: &[&str] = &[
+    "AKIA",
+    "ghp_",
+    "gho_",
+    "ghr_",
+    "ghs_",
+    "ghu_",
+    "github_pat_",
+    "glpat-",
+    "npm_",
+    "sk-",
+    "xoxb-",
+    "xoxp-",
+];
+
+/// Whether what comes after `word` may be a secret: `key`, `API_KEY:`.
+fn names_a_secret(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    let last = word.rsplit(['_', '-', '.']).next().unwrap_or(word);
+    ["key", "apikey", "token", "secret", "password", "bearer"]
+        .iter()
+        .any(|name| last.eq_ignore_ascii_case(name))
+}
+
+/// Whether `word` is long enough for a secret and was just `named` as one, by
+/// the word before it or by itself: `token=…`. Letters alone are enough here.
+fn is_secret(word: &str, named: bool) -> bool {
+    let long = |s: &str| {
+        let s = s.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        s.len() >= 16
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-+=".contains(&b))
+    };
+    named && long(word)
+        || word
+            .split_once(['=', ':'])
+            .is_some_and(|(name, value)| names_a_secret(name) && long(value))
+}
+
+/// Whether a part of `word` is a key, or an address someone gets mail at.
+fn is_private(word: &str) -> bool {
+    word.split(|c: char| !(c.is_ascii_alphanumeric() || "_-.@+".contains(c)))
+        .any(|part| {
+            // `npm_config_registry` is no key, and `pad@1.3.0` no address.
+            let plain = |rest: &str| rest.bytes().take_while(u8::is_ascii_alphanumeric).count();
+            let key = |k: &str| part.strip_prefix(k).is_some_and(|rest| plain(rest) >= 12);
+            let mail = |(name, host): (&str, &str)| {
+                let end = host.trim_end_matches('.').rsplit_once('.').map(|h| h.1);
+                !name.is_empty()
+                    && end
+                        .is_some_and(|e| e.len() > 1 && e.bytes().all(|b| b.is_ascii_alphabetic()))
+            };
+            KEYS.iter().any(|k| key(k)) || part.split_once('@').is_some_and(mail)
+        })
+}
+
 fn blank(word: &str) -> String {
+    if is_private(word) {
+        return "…".into();
+    }
     // A path keeps its last part: the folder is one checkout's.
     if let Some(at) = word.find('/')
         && word[at..].matches('/').count() >= 2
@@ -177,6 +245,26 @@ mod tests {
     fn a_key_a_program_printed_stays_out() {
         let said = format!("token sk-ant-{} is invalid", "a1B2".repeat(12));
         assert_eq!(gist(&said), "token … is invalid");
+        // Shorter, and of letters alone.
+        let said = format!(
+            "bad token={}{} for ann@example.com",
+            "glpat-", "abcdefghijkl"
+        );
+        assert_eq!(gist(&said), "bad … for …");
+        let letters = "abcdefghij".repeat(4);
+        for said in ["invalid API key", "bad token:", "wrong \"password\""] {
+            assert_eq!(gist(&format!("{said} {letters}")), format!("{said} …"));
+        }
+        assert_eq!(gist(&format!("API_KEY={letters} is wrong")), "… is wrong");
+        assert_eq!(
+            gist("unexpected token in the file"),
+            "unexpected token in the file"
+        );
+        let test = "leavingTheEditorCannotClearItsWarningFromOverlappingReads";
+        assert_eq!(gist(test), test);
+        assert_eq!(gist("see @types/node"), "see @types/node");
+        assert_eq!(gist("no npm_config_registry"), "no npm_config_registry");
+        assert_eq!(gist("no pad@1.3.0 there"), "no pad@N.N.N there");
     }
 
     #[test]

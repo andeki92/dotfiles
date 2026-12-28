@@ -6,7 +6,7 @@ use std::fmt::Write;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::trend::{By, Metric, Series, Trends, rise};
 use super::{Issue, Report, Row, Spread, Waste};
@@ -87,6 +87,7 @@ pub fn text(r: &Report, tz: &TimeZone) -> String {
     // The latest month: a longer span reads better as JSON.
     let from = r.days.len().saturating_sub(31);
     rows(o, "DAYS", &r.days[from..], total, "sessions", 31);
+    more(o, r.days.len(), 31);
     if r.sources.len() > 1 {
         rows(o, "CLAUDE CODE AND PI", &r.sources, total, "sessions", TOP);
     }
@@ -299,8 +300,9 @@ fn line(o: &mut String, s: String) {
 /// `s` padded or cut to `width` columns.
 fn fit(s: &str, width: usize) -> String {
     let mut out = String::new();
+    let whole = s.width() <= width;
     for c in s.chars() {
-        if s.width() > width - 1 && out.width() + 2 >= width {
+        if !whole && out.width() + c.width().unwrap_or(0) + 1 > width {
             out.push('…');
             break;
         }
@@ -430,4 +432,17 @@ fn trend(
         line(o, format!("  {}{cells}{change:>9}", fit(&s.name, 34)));
     }
     more(o, rows.len(), TOP);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_cut_only_when_it_does_not_fit() {
+        assert_eq!(fit("abcd", 4), "abcd");
+        assert_eq!(fit("abcde", 4), "abc…");
+        assert_eq!(fit("ab", 4), "ab  ");
+        assert_eq!(fit("日本語", 5), "日本…");
+    }
 }

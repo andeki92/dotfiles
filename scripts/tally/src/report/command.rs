@@ -158,6 +158,9 @@ fn split(command: &str) -> Vec<(Vec<String>, bool)> {
             (None, '\'' | '"') => quote = Some(c),
             (None, '<') if chars.peek() == Some(&'<') => break,
             (None, '#') if word.is_empty() => while chars.next_if(|c| *c != '\n').is_some() {},
+            // `2>&1`, `>|` and `&>` redirect, and end nothing.
+            (None, '&' | '|') if word.ends_with(['>', '<']) => word.push(c),
+            (None, '&') if chars.peek() == Some(&'>') => word.push(c),
             (None, '&' | '|' | ';' | '\n' | '(' | ')') => {
                 let double = chars.next_if_eq(&c).is_some();
                 push(&mut words, &mut word);
@@ -275,6 +278,10 @@ mod tests {
             Outcome::Answer
         );
         assert_eq!(of("rg x && ls y", Some(1)), Outcome::Failed);
+        for redirected in ["rg x y 2>&1", "rg x &> out", "rg x >| out", "rg x &>> out"] {
+            assert_eq!(of(redirected, Some(1)), Outcome::Answer, "{redirected}");
+        }
+        assert_eq!(of("rg x & ls y", Some(1)), Outcome::Failed);
         assert_eq!(of("1st pr watch 3", Some(15)), Outcome::Answer);
         assert_eq!(of("1st pr watch 3", Some(1)), Outcome::Failed);
         assert_eq!(of("cargo test", None), Outcome::Failed, "never ran");

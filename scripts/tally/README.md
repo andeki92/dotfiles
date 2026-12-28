@@ -115,8 +115,10 @@ tally report --json | jq '.refused[:20]'             # every row
 how the last whole one changed from the one before. A period under way, or cut
 short by where the history starts, is marked `~` and never compared.
 
-No conversation text is in it, but a reason is a line of a program's output
-with numbers, ids and folders blanked, so read one before you share it.
+No conversation text is in it, but a reason is a line of a program's output.
+Numbers, ids, folders, addresses and what looks like a key are blanked, but a
+name or a secret of plain letters can get through, so read one before you share
+it.
 
 ### The history
 
@@ -130,7 +132,8 @@ starts `tally history` in the background once a day, so days are
 kept whether or not anyone looks. pi's days are in `pi/` in the same folder,
 since either's transcripts may be gone before the other's.
 
-A day outlives its transcripts, and is never replaced by one with less in it.
+A day outlives its transcripts: a session or subagent whose transcript is gone
+keeps what the day has of it, beside what is new from the others.
 Delete the folder to build it again from the transcripts still there.
 
 ## Charts

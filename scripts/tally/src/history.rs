@@ -10,8 +10,8 @@
 //! had no price when it ran gets one when the table does.
 //!
 //! The newest day is unfinished, so an update reads that day again and all
-//! since. A day is never replaced by one with fewer replies: that is what a
-//! day looks like once its transcripts are gone.
+//! since. A session or subagent whose transcript is gone keeps what a day has
+//! of it, beside what is new from the others ([`merge`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -23,13 +23,13 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
-use crate::cache::save_bytes;
+use crate::cache::{lock, save_bytes};
 use crate::report::scan::{Outcome, Span};
 use crate::report::{days, prices};
 
 /// Goes up when a day read from transcripts would come out differently, so
 /// the days whose transcripts are still there are read again.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// Whose transcripts work was read from.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -153,6 +153,9 @@ pub struct Miss {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Compaction {
+    /// Empty in a day of version 1.
+    #[serde(default)]
+    pub session: String,
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
@@ -185,6 +188,10 @@ pub struct Day {
     pub requests: BTreeMap<String, String>,
     /// The issue or request each subagent was started for, for those it starts.
     pub agents: BTreeMap<String, String>,
+    /// What a resumed or forked session has a copy of, by id, and the run it
+    /// counts for: so it still does when that one's transcript is gone.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub copied: BTreeMap<String, String>,
     pub unread: usize,
 }
 
@@ -240,6 +247,10 @@ pub fn load(dir: &Path) -> Vec<Day> {
 
 /// Brings `dir` up to date with the transcripts under each root, and loads it.
 pub fn update(dir: &Path, roots: [(Source, PathBuf); 2], tz: &TimeZone) -> Vec<Day> {
+    // One at a time, from reading the days to writing them: the charts, a
+    // report and the status line may all want to at once, and the slowest
+    // would put back what it read first.
+    let _held = lock(dir);
     settle(roots.map(|(source, root)| (source, renew(source, &source.folder(dir), &root, tz))))
 }
 
@@ -249,19 +260,36 @@ fn renew(source: Source, dir: &Path, root: &Path, tz: &TimeZone) -> BTreeMap<Str
         .values()
         .find(|d| d.version != VERSION)
         .or_else(|| kept.values().next_back())
-        .and_then(|d| start(&d.day, tz))
+        // A reply may have been under way at midnight when the day before was
+        // last read.
+        .and_then(|d| {
+            start(
+                &d.day.parse::<Date>().ok()?.yesterday().ok()?.to_string(),
+                tz,
+            )
+        })
         .unwrap_or(0);
     let span = Span { from, to: i64::MAX };
-    let prior = kept.values().flat_map(|d| d.agents.clone()).collect();
+    let prior = days::Prior {
+        issues: kept.values().flat_map(|d| d.agents.clone()).collect(),
+        copied: kept.values().flat_map(|d| d.copied.clone()).collect(),
+    };
+    // Oldest first, and none after one that couldn't be written: the next
+    // update starts at the newest there is.
+    let mut writes = true;
+    let mut save = |day: &Day| {
+        writes = writes
+            && serde_json::to_vec(day).is_ok_and(|json| save_bytes(&path(dir, &day.day), &json));
+    };
     for (name, mut day) in days::split(crate::report::collect(source, root, span), &prior, tz) {
         day.version = VERSION;
-        let old = kept.get(&name);
-        if old.is_some_and(|old| old.replies() > day.replies() || *old == day) {
-            continue;
+        if let Some(old) = kept.get(&name) {
+            day = merge(old, day);
+            if *old == day {
+                continue;
+            }
         }
-        if let Ok(json) = serde_json::to_vec(&day) {
-            save_bytes(&path(dir, &name), &json);
-        }
+        save(&day);
         kept.insert(name, day);
     }
     // A day of an older version that no transcript bettered is as good as it
@@ -271,11 +299,83 @@ fn renew(source: Source, dir: &Path, root: &Path, tz: &TimeZone) -> BTreeMap<Str
         .filter(|d| d.version != VERSION && !d.work.is_empty())
     {
         day.version = VERSION;
-        if let Ok(json) = serde_json::to_vec(day) {
-            save_bytes(&path(dir, &day.day), &json);
-        }
+        save(day);
     }
     kept
+}
+
+/// `new`, with what only `old` still knows: the rows of a session or subagent
+/// whose transcript is gone, or was cut short since. When `old` is of another
+/// version, a transcript that is still there is right, whatever it comes to.
+fn merge(old: &Day, mut new: Day) -> Day {
+    let same = old.version == new.version;
+    let runs: BTreeSet<String> = new.work.iter().map(|w| w.run().to_owned()).collect();
+    let sessions: BTreeSet<String> = new.work.iter().map(|w| w.session.clone()).collect();
+    let gone = old.work.iter().any(|w| !runs.contains(w.run()));
+    let replies = |w: &Work| if w.advice { 0 } else { w.calls };
+    keep(&old.work, &mut new.work, same, &runs, Work::run, replies);
+    let of = |m: &Miss| m.count;
+    keep(
+        &old.misses,
+        &mut new.misses,
+        same,
+        &sessions,
+        |m| &m.session,
+        of,
+    );
+    if old.compactions.iter().all(|c| !c.session.is_empty()) {
+        let (old, new) = (&old.compactions, &mut new.compactions);
+        keep(old, new, same, &sessions, |c| &c.session, |_| 1);
+    } else if old.compactions.len() > new.compactions.len() {
+        new.compactions.clone_from(&old.compactions);
+    }
+    if same || gone {
+        for (session, r) in &old.recorded {
+            // One that went on to another day has its total there.
+            if !sessions.contains(session) {
+                new.recorded.entry(session.clone()).or_insert(r.clone());
+            }
+        }
+        for (k, v) in &old.requests {
+            new.requests.entry(k.clone()).or_insert(v.clone());
+        }
+        for (k, v) in &old.agents {
+            new.agents.entry(k.clone()).or_insert(v.clone());
+        }
+        for (k, v) in &old.copied {
+            new.copied.entry(k.clone()).or_insert(v.clone());
+        }
+        new.limited.extend(old.limited.iter().cloned());
+    }
+    new
+}
+
+/// Puts back into `new` the rows of `old` for each `of` that isn't `there` any
+/// more, or in the `same` version has less by `size`.
+fn keep<T: Clone>(
+    old: &[T],
+    new: &mut Vec<T>,
+    same: bool,
+    there: &BTreeSet<String>,
+    of: impl Fn(&T) -> &str,
+    size: impl Fn(&T) -> usize,
+) {
+    let sizes = |rows: &[T]| {
+        let mut sizes: BTreeMap<String, usize> = BTreeMap::new();
+        for r in rows {
+            *sizes.entry(of(r).to_owned()).or_default() += size(r);
+        }
+        sizes
+    };
+    let (had, has) = (sizes(old), sizes(new));
+    let stays = |r: &T| {
+        let id = of(r);
+        let had = had.get(id).copied();
+        let has = has.get(id).copied().unwrap_or(0);
+        had.is_some_and(|had| !there.contains(id) || same && had > has)
+    };
+    new.retain(|r| !stays(r));
+    new.extend(old.iter().filter(|r| stays(r)).cloned());
 }
 
 /// `days` with the work of `source` alone. A day without any stays, so spans
@@ -323,6 +423,14 @@ fn join(kept: [(Source, BTreeMap<String, Day>); 2]) -> BTreeMap<String, Day> {
 pub fn start(day: &str, tz: &TimeZone) -> Option<i64> {
     let day: Date = day.parse().ok()?;
     Some(day.to_zoned(tz.clone()).ok()?.timestamp().as_second())
+}
+
+/// When the hour `h` of `day` starts here. One that a change of the clocks
+/// skips starts at the change, and one it repeats the first time.
+pub fn hour(day: &str, h: u8, tz: &TimeZone) -> Option<i64> {
+    let day: Date = day.parse().ok()?;
+    let at = day.at(i8::try_from(h).ok()?, 0, 0, 0);
+    Some(at.to_zoned(tz.clone()).ok()?.timestamp().as_second())
 }
 
 /// The day `t` is on here, and its hour.
@@ -381,9 +489,14 @@ pub fn refresh(state: &Path) {
     if fresh || fs::create_dir_all(dir(state)).is_err() || fs::write(&stamp, b"").is_err() {
         return;
     }
-    let Ok(program) = std::env::current_exe() else {
-        return;
-    };
+    if start_update().is_err() {
+        // So the next redraw tries again.
+        let _ = fs::remove_file(&stamp);
+    }
+}
+
+fn start_update() -> std::io::Result<()> {
+    let program = std::env::current_exe()?;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut command = Command::new(program);
@@ -402,5 +515,53 @@ pub fn refresh(state: &Path) {
             Ok(())
         });
     }
-    let _ = command.spawn();
+    command.spawn().map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hours_follow_the_clocks_when_they_change() {
+        let tz = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+        let at = |day: &str, h: u8| hour(day, h, &tz).unwrap() - start(day, &tz).unwrap();
+        assert_eq!(at("2026-06-01", 12), 12 * 3600);
+        assert_eq!(at("2026-03-29", 12), 11 * 3600);
+        assert_eq!(at("2026-10-25", 12), 13 * 3600);
+    }
+
+    #[test]
+    fn a_day_of_an_older_version_gives_way_where_its_transcripts_are() {
+        let work = |session: &str, calls: usize| Work {
+            session: session.into(),
+            calls,
+            ..Work::default()
+        };
+        let miss = |session: &str| Miss {
+            outcome: Outcome::Failed,
+            what: "rg".into(),
+            why: "exit N, no output".into(),
+            who: "main".into(),
+            project: "shop".into(),
+            session: session.into(),
+            issue: None,
+            count: 1,
+            source: Source::Claude,
+        };
+        let old = Day {
+            version: VERSION - 1,
+            work: vec![work("here", 3), work("gone", 2)],
+            misses: vec![miss("here"), miss("gone")],
+            ..Day::default()
+        };
+        let new = Day {
+            version: VERSION,
+            work: vec![work("here", 2)],
+            ..Day::default()
+        };
+        let day = merge(&old, new);
+        assert_eq!(day.work, [work("here", 2), work("gone", 2)]);
+        assert_eq!(day.misses, [miss("gone")]);
+    }
 }

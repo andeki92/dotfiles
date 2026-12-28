@@ -333,6 +333,105 @@ fn a_day_outlives_its_transcripts() {
 }
 
 #[test]
+fn a_session_that_is_gone_stays_beside_what_is_new_from_the_others() {
+    let dir = Folder::new("beside");
+    let failed = |id: &str, session: &str| {
+        let mut call = with(on(1, id, 1.0), json!({"sessionId": session}));
+        call["message"]["content"] = json!([{"type": "tool_use", "id": format!("t{id}"), "name": "Bash", "input": {"command": "cp x y"}}]);
+        let said = json!({
+            "type": "user", "timestamp": NOON, "sessionId": session, "cwd": "/u/code/shop",
+            "message": {"content": [{
+                "type": "tool_result", "tool_use_id": format!("t{id}"), "is_error": true,
+                "content": "Exit code 1\ncp: x: No such file",
+            }]},
+        });
+        [call, said]
+    };
+    let squeezed = json!({
+        "type": "system", "subtype": "compact_boundary", "uuid": "c1", "timestamp": NOON,
+        "sessionId": "s1", "cwd": "/u/code/shop", "compactMetadata": {"preTokens": 9},
+    });
+    let mut first = failed("a", "s1").to_vec();
+    first.push(squeezed);
+    dir.put("p/s1.jsonl", &first);
+    dir.put("p/s2.jsonl", &failed("b", "s2"));
+    dir.days();
+    fs::remove_file(dir.0.join("p/s1.jsonl")).unwrap();
+    let more = [failed("b", "s2"), failed("c", "s2"), failed("d", "s2")].concat();
+    dir.put("p/s2.jsonl", &more);
+    let days = dir.days();
+    assert!(close(total(&days), 80.0), "{}", total(&days));
+    let failures: usize = days[0].misses.iter().map(|m| m.count).sum();
+    assert_eq!((failures, days[0].compactions.len()), (4, 1));
+    assert_eq!(dir.days(), days, "and again");
+}
+
+#[test]
+fn what_a_forked_session_copied_counts_once_when_the_first_is_gone() {
+    let dir = Folder::new("forked");
+    let fork = |id| with(on(1, id, 1.0), json!({"sessionId": "s2"}));
+    dir.put("p/s1.jsonl", &[on(1, "a", 1.0)]);
+    dir.put("p/s2.jsonl", &[fork("a"), fork("b")]);
+    assert!(close(total(&dir.days()), 40.0));
+    fs::remove_file(dir.0.join("p/s1.jsonl")).unwrap();
+    for more in [&["a", "b", "c"][..], &["a", "b", "c", "d"]] {
+        dir.put(
+            "p/s2.jsonl",
+            &more.iter().map(|id| fork(id)).collect::<Vec<_>>(),
+        );
+        let days = dir.days();
+        assert_eq!(days[0].replies(), more.len());
+        assert!(close(total(&days), 20.0 * more.len() as f64));
+    }
+}
+
+#[test]
+fn a_reply_that_ends_after_the_next_day_began_counts_once() {
+    let dir = Folder::new("late");
+    let lines = [on(1, "a", 0.1), on(2, "b", 1.0), on(2, "a", 1.0)];
+    dir.put("p/s1.jsonl", &lines[..2]);
+    dir.days();
+    dir.put("p/s1.jsonl", &lines);
+    let days = dir.days();
+    assert!(close(total(&days), 40.0), "{}", total(&days));
+    assert_eq!(days.iter().map(Day::replies).collect::<Vec<_>>(), [1, 1]);
+    // Later still, when the day it began on isn't read again.
+    dir.put("p/s2.jsonl", &[on(3, "c", 1.0)]);
+    dir.days();
+    dir.put("p/s1.jsonl", &[&lines[..], &[on(3, "a", 1.0)]].concat());
+    assert!(close(total(&dir.days()), 60.0));
+}
+
+#[test]
+fn a_day_that_could_not_be_saved_is_read_again() {
+    let dir = Folder::new("unsaved");
+    dir.put("p/s1.jsonl", &[on(1, "a", 1.0), on(2, "b", 1.0)]);
+    // A folder in its place can't be written over.
+    let place = dir.0.join("history/2026-01-01.json");
+    fs::create_dir_all(place.join("x")).unwrap();
+    assert!(close(total(&dir.days()), 40.0), "shown all the same");
+    assert!(!dir.0.join("history/2026-01-02.json").exists());
+    fs::remove_dir_all(&place).unwrap();
+    dir.days();
+    assert!(place.is_file() && dir.0.join("history/2026-01-02.json").is_file());
+    assert!(close(total(&dir.days()), 40.0));
+}
+
+#[test]
+fn a_long_report_says_how_many_days_it_leaves_out() {
+    let dir = Folder::new("long");
+    let lines: Vec<Value> = (0..40)
+        .map(|n| {
+            let at = format!("2026-{:02}-{:02}T12:00:00Z", 1 + n / 28, 1 + n % 28);
+            with(on(1, &format!("m{n}"), 1.0), json!({"timestamp": at}))
+        })
+        .collect();
+    dir.put("p/s1.jsonl", &lines);
+    let r = build(&dir.days(), &[], (DAY, "2026-02-28"), None, &TimeZone::UTC);
+    assert!(print::text(&r, &TimeZone::UTC).contains("and 9 more (--json has all)"));
+}
+
+#[test]
 fn a_damaged_day_is_read_again() {
     let dir = Folder::new("damaged");
     dir.put("p/s1.jsonl", &[on(1, "a", 1.0), on(2, "b", 1.0)]);

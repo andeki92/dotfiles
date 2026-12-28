@@ -6,7 +6,7 @@
 //! of a failure or a refusal, shortened (see [`super::text::gist`]).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -373,6 +373,8 @@ struct Scan {
     /// Where each reply is in `replies`: one is written as several lines, its
     /// usage growing, and the last has it whole.
     index: HashMap<String, usize>,
+    /// Replies that began before the span, and may have lines in it.
+    before: HashSet<String>,
     /// Each tool call by its id, for the result that names only that.
     calls: HashMap<String, Call>,
     prompted: bool,
@@ -461,10 +463,12 @@ impl Scan {
                 _ => {}
             }
         }
-        if inside
-            && let (Some(id), Some(model), Some(usage)) = (message.id, message.model, message.usage)
-        {
-            self.reply(id, model, usage, line.attribution_skill, at);
+        if let (Some(id), Some(model), Some(usage)) = (message.id, message.model, message.usage) {
+            if t < span.from {
+                self.before.insert(id);
+            } else if inside && !self.before.contains(&id) {
+                self.reply(id, model, usage, line.attribution_skill, at);
+            }
         }
     }
 

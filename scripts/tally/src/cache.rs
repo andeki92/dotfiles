@@ -10,8 +10,8 @@
 use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
-use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -35,8 +35,28 @@ const CHUNK: usize = 1 << 20;
 /// The default home for saved scans: one small file per session, in the
 /// per-user temporary directory the OS clears on its own. It keeps the name
 /// this program had first: akle-skills writes its runs there ([`crate::run`]).
+///
+/// Linux has one temporary directory for everyone, where another user may
+/// have made a folder by this name. One that isn't ours is not used.
 pub fn default_dir() -> PathBuf {
-    std::env::temp_dir().join("claude-statusline")
+    let dir = std::env::temp_dir().join("claude-statusline");
+    if is_ours(&dir) {
+        return dir;
+    }
+    crate::limits::default_dir().map_or(dir, |state| state.join("cache"))
+}
+
+/// Whether `dir` is a folder of this user's that others can't write in. Makes
+/// it when nothing is there.
+fn is_ours(dir: &Path) -> bool {
+    let look = || fs::symlink_metadata(dir);
+    let meta = look().or_else(|_| {
+        fs::DirBuilder::new().mode(0o700).create(dir)?;
+        look()
+    });
+    // SAFETY: geteuid takes nothing, touches no memory and can't fail.
+    let me = unsafe { libc::geteuid() };
+    meta.is_ok_and(|m| m.is_dir() && m.uid() == me && m.mode() & 0o002 == 0)
 }
 
 pub fn skills(transcript: &Path, dir: &Path) -> Vec<SkillUse> {
@@ -58,13 +78,14 @@ pub fn skills(transcript: &Path, dir: &Path) -> Vec<SkillUse> {
         return state.scan.skills;
     };
     let before = (state.offset, state.inode);
-    if !tail_matches(&mut file, &state) {
+    let rewritten = !tail_matches(&mut file, &state);
+    if rewritten {
         state = fresh();
     }
     if file.seek(SeekFrom::Start(state.offset)).is_ok() {
         read_on(&mut file, &mut state);
     }
-    if (state.offset, state.inode) != before {
+    if rewritten || (state.offset, state.inode) != before {
         save(&saved, &state);
     }
     state.scan.skills
@@ -112,13 +133,34 @@ fn read_on(file: &mut File, state: &mut State) {
 /// usage only climbs within a window and a remembered figure may be low.
 pub fn limits(sent: Option<&RateLimits>, dir: &Path, now: i64) -> RateLimits {
     let path = dir.join("rate-limits.json");
-    let saved_bytes = fs::read(&path).ok();
+    let (merged, changed) = merge(sent, &path, now);
+    // Written only when a reading changes, not on every redraw.
+    if changed.is_none() {
+        return merged;
+    }
+    // Another session may have written the other window meanwhile, so what is
+    // there is read again by one at a time.
+    let _held = lock(dir);
+    let (merged, changed) = merge(sent, &path, now);
+    if let Some(json) = changed {
+        save_bytes(&path, &json);
+    }
+    merged
+}
+
+/// `sent` with its gaps filled from `path`, and what to write there if that
+/// says something new.
+fn merge(sent: Option<&RateLimits>, path: &Path, now: i64) -> (RateLimits, Option<Vec<u8>>) {
+    let saved_bytes = fs::read(path).ok();
     let saved: RateLimits = saved_bytes
         .as_deref()
         .and_then(|b| serde_json::from_slice(b).ok())
         .unwrap_or_default();
     let pick = |sent: Option<&Window>, saved: Option<Window>| match sent {
-        Some(w) if w.used_percentage.is_some() => Some(w.clone()),
+        // An idle session goes on sending its last reading after the reset.
+        Some(w) if w.used_percentage.is_some() && w.resets_at.is_none_or(|at| at > now) => {
+            Some(w.clone())
+        }
         _ => saved
             .filter(|w| w.resets_at.is_some_and(|at| at > now))
             .map(|w| Window {
@@ -130,13 +172,24 @@ pub fn limits(sent: Option<&RateLimits>, dir: &Path, now: i64) -> RateLimits {
         five_hour: pick(sent.and_then(|l| l.five_hour.as_ref()), saved.five_hour),
         seven_day: pick(sent.and_then(|l| l.seven_day.as_ref()), saved.seven_day),
     };
-    // Written only when a reading changes, not on every redraw.
-    if let Ok(json) = serde_json::to_vec(&merged)
-        && saved_bytes.as_deref() != Some(&json[..])
-    {
-        save_bytes(&path, &json);
-    }
-    merged
+    let json = serde_json::to_vec(&merged).ok();
+    let changed = json.filter(|json| saved_bytes.as_deref() != Some(&json[..]));
+    (merged, changed)
+}
+
+/// Holds `dir` for one process at a time, until what is returned is dropped.
+/// Without a lock to be had the work goes on: it is better done twice than
+/// not at all.
+pub(crate) fn lock(dir: &Path) -> Option<File> {
+    fs::create_dir_all(dir).ok()?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(".lock"))
+        .ok()?;
+    file.lock().ok()?;
+    Some(file)
 }
 
 fn state_path(transcript: &Path, dir: &Path) -> PathBuf {
@@ -153,13 +206,32 @@ fn save(path: &Path, state: &State) {
     }
 }
 
-pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) {
-    let Some(dir) = path.parent() else { return };
+/// Writes `path`, for this user alone to read. Whether `bytes` are in it now.
+pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) -> bool {
+    let Some(dir) = path.parent() else {
+        return false;
+    };
     let _ = fs::create_dir_all(dir);
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    if fs::write(&tmp, bytes).is_ok() {
-        let _ = fs::rename(&tmp, path);
+    // Only ever a new file: a link left by that name would be written through.
+    let new = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+    };
+    let file = new().or_else(|_| {
+        fs::remove_file(&tmp)?;
+        new()
+    });
+    let saved = file
+        .and_then(|mut f| f.write_all(bytes))
+        .and_then(|()| fs::rename(&tmp, path));
+    if saved.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
+    saved.is_ok()
 }
 
 #[cfg(test)]
@@ -258,12 +330,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_rewrite_of_the_same_length_is_read_again_once() {
+        let (transcript, cache) = scratch("same-length");
+        append(&transcript, &format!("{}\n", skill("grill")));
+        let _ = skills(&transcript, &cache);
+        fs::write(&transcript, format!("{}\n", skill("ships"))).unwrap();
+        assert_eq!(names(&skills(&transcript, &cache)), [("ships", 1)]);
+        let saved = fs::read_to_string(state_path(&transcript, &cache)).unwrap();
+        assert!(saved.contains("ships"), "{saved}");
+    }
+
     fn window(used: f64, resets_at: i64) -> Window {
         Window {
             used_percentage: Some(used),
             resets_at: Some(resets_at),
             remembered: false,
         }
+    }
+
+    #[test]
+    fn a_folder_or_file_another_user_could_have_laid_out_is_not_used() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (_, root) = scratch("planted");
+        fs::create_dir_all(&root).unwrap();
+        let (dir, link) = (root.join("new"), root.join("link"));
+        assert!(is_ours(&dir) && is_ours(&dir), "made, then found");
+        symlink(&dir, &link).unwrap();
+        assert!(!is_ours(&link));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(!is_ours(&dir));
+
+        let (path, other) = (root.join("a.json"), root.join("other"));
+        fs::write(&other, "theirs").unwrap();
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        symlink(&other, tmp).unwrap();
+        assert!(save_bytes(&path, b"ours"));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "theirs");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ours");
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_folder_is_held_by_one_at_a_time() {
+        let (_, dir) = scratch("held");
+        let held = lock(&dir);
+        let file = File::open(dir.join(".lock")).unwrap();
+        assert!(file.try_lock().is_err());
+        drop(held);
+        assert!(file.try_lock().is_ok());
     }
 
     #[test]
@@ -301,6 +416,25 @@ mod tests {
         let _ = limits(Some(&sent), &dir, 100);
         assert!(limits(None, &dir, 999).five_hour.is_some());
         assert!(limits(None, &dir, 1_000).five_hour.is_none());
+    }
+
+    #[test]
+    fn an_idle_sessions_reading_from_before_the_reset_gives_way_to_a_newer_one() {
+        let (_, dir) = scratch("idle");
+        let sent = |used, resets_at| RateLimits {
+            five_hour: Some(window(used, resets_at)),
+            seven_day: None,
+        };
+        assert!(
+            limits(Some(&sent(95.0, 1_000)), &dir, 1_000)
+                .five_hour
+                .is_none()
+        );
+        let _ = limits(Some(&sent(3.0, 9_000)), &dir, 1_100);
+        for _ in 0..2 {
+            let five = limits(Some(&sent(95.0, 1_000)), &dir, 1_200).five_hour;
+            assert_eq!(five.unwrap().used_percentage, Some(3.0));
+        }
     }
 
     #[test]

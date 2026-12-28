@@ -2,6 +2,8 @@
 name = "tally"
 version = "0.1.0"
 edition = "2024"
+# For `File::lock`.
+rust-version = "1.89"
 
 [dependencies]
 jiff = "0.2.37"

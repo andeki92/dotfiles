@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use jiff::civil::Date;
 
 use super::burnup::Window;
-use super::canvas::Rgb;
+use super::canvas::{MOST, Rgb};
 use super::charts::{self, Along, Mark, Show};
 use super::screen::{
     AMBER, BLUE, FAINT, GREEN, GREY, ORANGE, PINK, Rect, Screen, TEAL, TEXT, TRACK, VIOLET, bold,
@@ -22,6 +22,8 @@ use crate::report::{Issue, issues, wastes};
 /// Told apart at a glance; orange and red are kept for what needs a look.
 const COLOURS: [Rgb; 6] = [BLUE, VIOLET, TEAL, GREEN, AMBER, PINK];
 const LEAST: (usize, usize) = (76, 22);
+/// The rows of a table that are copied, and all down to the last on screen.
+const COPIED: usize = 25;
 
 pub fn draw(app: &mut App, cols: usize, rows: usize, cell: Option<(usize, usize)>) -> Screen {
     let mut sc = Screen::new(cols, rows, cell);
@@ -38,8 +40,11 @@ pub fn draw(app: &mut App, cols: usize, rows: usize, cell: Option<(usize, usize)
     app.back = app.back.min(periods.len() - 1);
     let shown = Shown::new(&periods, app);
     head(&mut sc, app, &shown);
-    let body = Rect::new(1, 2, cols - 2, rows - 4);
-    if app.days.is_empty() {
+    // No larger than a picture can be, so labels and clicks stay on theirs.
+    let body = Rect::new(1, 2, (cols - 2).min(MOST), (rows - 4).min(MOST));
+    // The plan's readings are kept apart from the history.
+    let limits = app.view == View::Limits && !app.samples.is_empty();
+    if app.days.is_empty() && !limits {
         let say = if app.reading {
             "Reading a year of transcripts. This once it takes a moment…"
         } else {
@@ -417,6 +422,9 @@ fn list(
     );
     if keys {
         app.rows = rows.len();
+        // The row stays on its name when another period sorts them anew.
+        let named = |c: &String| rows.iter().position(|r| r.1.name == *c);
+        app.row = app.chosen.as_ref().and_then(named).unwrap_or(app.row);
         app.row = app.row.min(rows.len().saturating_sub(1));
         app.chosen = rows.get(app.row).map(|r| r.1.name.clone());
         app.table = format!(
@@ -651,7 +659,7 @@ fn trends(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
     }
     let at = Rect::new(body.x + label + 1, y + 1, spark, lines.len());
     charts::sparks(sc, at, &lines, shown.cursor);
-    for s in all.iter().take(25) {
+    for s in all.iter().take(COPIED.max(from + rows)) {
         let cells: Vec<String> = s
             .points
             .iter()
@@ -815,7 +823,7 @@ fn costs(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
         ("failed", 8),
     ];
     let numbers: usize = NUMBERS.iter().map(|n| n.1).sum();
-    let label = 24;
+    let label = body.w.saturating_sub(numbers + 2).min(24);
     let split = body.w.saturating_sub(label + numbers + 2);
     let mut x = body.x + label + split;
     let mut legend = body.x + label;
@@ -843,7 +851,7 @@ fn costs(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
             i.refused.to_string(),
             i.failed.to_string(),
         ];
-        if r < 25 {
+        if r < COPIED.max(from + rows) {
             app.table += &format!(
                 "| {} {} | {} | {} to {} |\n",
                 i.project,
@@ -910,16 +918,14 @@ fn windows(sc: &mut Screen, app: &mut App, body: Rect) {
     let mut work: Vec<(i64, f64)> = Vec::new();
     let recent = app.all.len().saturating_sub(9);
     for d in &app.all[recent..] {
-        let Some(start) = history::start(&d.day, &app.tz) else {
-            continue;
-        };
         let mut hours = [0.0; 24];
         // The plan is read from Claude Code, so it is set beside its work alone.
         let ours = d.work.iter().filter(|w| w.source == Source::Claude);
         for (h, usd) in ours.flat_map(|w| &w.hours) {
             hours[usize::from(*h).min(23)] += usd;
         }
-        work.extend((0..24).map(|h| (start + h * 3600, hours[h as usize])));
+        let at = |h: u8| Some((history::hour(&d.day, h, &app.tz)?, hours[usize::from(h)]));
+        work.extend((0..24).filter_map(at));
     }
     let past = limits::periods(&app.samples);
     app.table = String::from("| window | resets | peak |\n|---|---|---|\n");
@@ -1024,6 +1030,8 @@ fn span(secs: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use jiff::tz::TimeZone;
 
     use super::*;
@@ -1123,6 +1131,54 @@ mod tests {
         let name = app.chosen.clone();
         press(&mut app, "<<m>");
         assert_eq!(app.chosen, name);
+    }
+
+    #[test]
+    fn a_name_chosen_in_the_overview_is_kept_when_its_row_moves() {
+        let mut app = app();
+        press(&mut app, "v");
+        let (name, mut rows) = (app.chosen.clone(), BTreeSet::new());
+        for _ in 0..8 {
+            press(&mut app, "<");
+            assert_eq!(app.chosen, name);
+            rows.insert(app.row);
+        }
+        assert!(rows.len() > 1, "it was never on another row");
+    }
+
+    #[test]
+    fn the_plan_shows_without_any_transcripts() {
+        let mut app = App::new(Vec::new(), demo::samples(NOW), TimeZone::UTC, NOW);
+        let text = press(&mut app, "5");
+        assert!(
+            text.contains("7 days") && !text.contains("No transcripts"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_smallest_screen_has_room_for_every_number_of_an_issue() {
+        let mut app = app();
+        app.go(View::Issues);
+        let text = draw(&mut app, LEAST.0, LEAST.1, None).text();
+        let names = text.lines().find(|l| l.contains("compacted")).unwrap();
+        assert!(names.trim_end().ends_with("failed"), "{text}");
+    }
+
+    #[test]
+    fn a_very_wide_chart_keeps_its_clicks_on_the_picture() {
+        let mut app = app();
+        for (view, _) in View::ALL {
+            app.go(view);
+            let sc = draw(&mut app, 420, 48, Some((4, 9)));
+            let right = sc.pictures().map(|p| p.0.x + p.0.w).max().unwrap();
+            let periods = app.hits.iter().filter(|h| matches!(h.1, Hit::Period(_)));
+            assert!(periods.map(|h| h.0.x + h.0.w).max().unwrap_or(0) <= right);
+            // Below the head, nothing is drawn past where a picture can reach.
+            let text = sc.text();
+            let past = |l: &str| l.chars().skip(1 + MOST).any(|c| c != ' ');
+            assert!(!text.lines().skip(2).any(past), "{text}");
+        }
     }
 
     #[test]
