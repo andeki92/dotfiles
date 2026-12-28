@@ -105,6 +105,8 @@ code_version() {
 
 xml_escape() {
   local s="$1"
+  # bash 5.2 reads & in a replacement as the matched text; macOS's 3.2 doesn't
+  shopt -u patsub_replacement 2>/dev/null || true
   s="${s//&/&amp;}"
   s="${s//</&lt;}"
   s="${s//>/&gt;}"

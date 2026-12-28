@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 CTL = Path(__file__).with_name("worktree-sweepctl")
+SHELL_CHECK = CTL.parents[2] / "config" / "zsh" / ".config" / "zsh" / "lazy" / "71-worktree-sweep.zsh"
 
 # "loaded" stands for the job being loaded; each line in "fail" makes one
 # bootstrap fail. A kickstart moves "kick" to "states", and each print then
@@ -119,6 +120,22 @@ class Ctl(unittest.TestCase):
         self.assertNotIn("the previous job and its code are back", out)
         self.assertEqual(self.job_files(), before)
         self.assertEqual(list((self.home / ".local/state/worktree-sweep").glob("install.*")), [])
+
+    def test_shell_check_reads_the_jobs_state_folder(self):
+        state = self.tmp / "a <&lt;> b"
+        self.install("--root", str(self.root), XDG_STATE_HOME=str(state))
+
+        def check():
+            env = {k: v for k, v in os.environ.items() if k != "XDG_STATE_HOME"} | {"HOME": str(self.home)}
+            p = subprocess.run(["zsh", "-f", "-c", 'zsh-defer() { shift 2; "$@"; }; source "$1"', "zsh", str(SHELL_CHECK)],
+                               capture_output=True, text=True, env=env)
+            return p.stdout + p.stderr
+
+        self.assertIn("has not completed a run", check())
+        (state / "worktree-sweep" / "completed.stamp").touch()
+        self.assertEqual(check(), "")
+        (state / "worktree-sweep" / "attention").touch()
+        self.assertIn("needs a look", check())
 
     def test_run_waits_while_launchd_starts_the_job(self):
         self.install("--root", str(self.root))

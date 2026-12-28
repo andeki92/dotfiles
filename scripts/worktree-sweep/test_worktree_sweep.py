@@ -212,13 +212,29 @@ class Sweep(unittest.TestCase):
                 return saved
             out = {"lines": [], "problems": [], "removed": 0, "refused": 0}
             with mock.patch.object(m, "archive", archive_then_change):
-                m.remove_one(v, cfg, lambda **kv: None, out)
+                m.remove_one(v, cfg, set(), "origin/main", lambda **kv: None, out)
             return out
 
         def relock(wt):
             self.git("worktree", "unlock", str(wt))
             self.git("worktree", "lock", "--reason", "mine", str(wt))
 
+        def replace(wt):
+            """Same size, same mtime, other bytes: what 'cp -p' can leave."""
+            old = (wt / "todo.notes").stat()
+            (wt / "todo.notes").write_text("two\n")
+            os.utime(wt / "todo.notes", ns=(old.st_atime_ns, old.st_mtime_ns))
+
+        def enter(wt):
+            proc = subprocess.Popen(["sleep", "30"], cwd=wt)
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.kill)
+            time.sleep(0.3)
+
+        self.assertEqual(attempt("replaced", replace)["removed"], 0)
+        entered = attempt("entered", enter)
+        self.assertEqual((entered["removed"], entered["problems"]), (0, []))
+        self.assertIn("a process is working inside it", entered["lines"][0])
         self.assertEqual(attempt("quiet", lambda wt: None)["removed"], 1)
         self.assertEqual(attempt("written", lambda wt: (wt / "more.notes").write_text("two\n"))["removed"], 0)
         self.assertEqual(attempt("relocked", relock)["removed"], 0)

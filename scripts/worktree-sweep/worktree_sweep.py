@@ -207,8 +207,8 @@ def find_repos(roots: list[Path], depth: int) -> list[Path]:
     return repos
 
 
-def live_cwds() -> list[str]:
-    p = run(["lsof", "-a", "-d", "cwd", "-Fn"])
+def live_cwds(timeout: int = 120) -> list[str]:
+    p = run(["lsof", "-a", "-d", "cwd", "-Fn"], timeout=timeout)
     # Mounts it cannot stat only warn and leave the status 0; a failed scan can
     # have listed some processes and missed others.
     if p.returncode != 0:
@@ -314,17 +314,18 @@ def read_changes(wt: Path) -> tuple[int, list[str]] | None:
     return changes, ignored
 
 
-def files_to_archive(wt: Path, ignored: list[str], patterns: list[str]) -> dict[str, tuple[int, int]]:
+def files_to_archive(wt: Path, ignored: list[str], patterns: list[str]) -> dict[str, tuple[int, ...]]:
     """Each file and symlink under the ignored paths that the discard list does
-    not cover, with its size and mtime. git names an ignored directory without
-    its contents, so the list is applied at every level. Raises OSError when
-    any of it cannot be read."""
-    found: dict[str, tuple[int, int]] = {}
+    not cover, with its size and what tells a changed file: a copy that keeps
+    size and mtime still moves the ctime or the inode. git names an ignored
+    directory without its contents, so the list is applied at every level.
+    Raises OSError when any of it cannot be read."""
+    found: dict[str, tuple[int, ...]] = {}
 
     def add(rel: str) -> None:
         if not discardable(rel, patterns):
             st = (wt / rel).lstat()
-            found[rel] = (st.st_size, st.st_mtime_ns)
+            found[rel] = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
 
     def fail(e: OSError) -> None:
         raise e
@@ -352,7 +353,7 @@ class Verdict:
     branch: str
     head: str = ""
     reasons: list[str] = field(default_factory=list)
-    to_archive: dict[str, tuple[int, int]] = field(default_factory=dict)
+    to_archive: dict[str, tuple[int, ...]] = field(default_factory=dict)
     stale_lock: str | None = None  # the reason of a dead session's lock
     done: str = ""
     idle_days: float | None = None
@@ -413,7 +414,7 @@ def judge(repo: Path, rec: dict, cfg: dict, cwds: list[str], requests: set[str] 
             v.to_archive = files_to_archive(wt, ignored, cfg["discard"])
         except OSError:
             keep("cannot measure ignored files to archive")
-        size = sum(n for n, _ in v.to_archive.values())
+        size = sum(n for n, *_ in v.to_archive.values())
         if size > cfg["archive_max_mb"] * 1024 * 1024:
             keep(f"ignored files to keep are {size // (1024 * 1024)} MB, over the archive cap")
 
@@ -575,7 +576,7 @@ def sweep(cfg: dict, apply: bool, args, record, out: dict) -> None:
         # A stop request waits for the removal in hand, then ends the run.
         _stop["critical"] = True
         try:
-            remove_one(v, cfg, record, out)
+            remove_one(v, cfg, *judged_with[v.repo], record, out)
         finally:
             _stop["critical"] = False
         if _stop["requested"]:
@@ -610,7 +611,7 @@ def judge_again(v: Verdict, cfg: dict, requests: set[str] | None, default: str |
         problems.append(f"error while judging {v.worktree} again: {e}")
 
 
-def remove_one(v: Verdict, cfg: dict, record, out: dict) -> None:
+def remove_one(v: Verdict, cfg: dict, requests: set[str] | None, default: str | None, record, out: dict) -> None:
     lines = out["lines"]
     saved = None
 
@@ -625,17 +626,26 @@ def remove_one(v: Verdict, cfg: dict, record, out: dict) -> None:
             saved = archive(v)
         except (OSError, tarfile.TarError) as e:
             return keep(f"archiving failed: {e}")
-    # The archive must hold what the removal deletes, and the lock released
-    # must be the one judged dead.
+    # Archiving takes time, so every check runs once more: nobody may have
+    # moved in, the archive must hold what the removal deletes, and the lock
+    # released must be the one judged dead. A stop request waits for this, so
+    # lsof gets less than launchd's 60 seconds.
+    why, failed = "", False
     try:
-        read, rec = read_changes(v.worktree), current_record(v)
-        same = read is not None and files_to_archive(v.worktree, read[1], cfg["discard"]) == v.to_archive
-    except (OSError, Refuse) as e:
-        return keep(f"cannot check it once more: {e}")
-    if not same or rec is None or rec.get("locked") != v.stale_lock:
+        rec = current_record(v)
+        if rec is None:
+            why = "no longer a worktree of its repository"
+        else:
+            last = judge(v.repo, rec, cfg, live_cwds(timeout=30), requests, default)
+            why = "; ".join(last.reasons)
+            if not why and (last.to_archive, last.stale_lock) != (v.to_archive, v.stale_lock):
+                why = "its ignored files or its lock changed"
+    except Exception as e:  # any surprise keeps the worktree
+        why, failed = f"error in the last check: {e}", True
+    if why:
         if saved:
             saved.unlink(missing_ok=True)  # the worktree still has the files
-        return keep("its ignored files or its lock changed during the removal", problem=False)
+        return keep(why if failed else f"changed during the removal: {why}", problem=failed)
     if v.stale_lock is not None:
         u = git(v.repo, "worktree", "unlock", str(v.worktree))
         if u.returncode != 0:

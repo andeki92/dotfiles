@@ -82,8 +82,8 @@ are not in main, but merging the branch into main then changes nothing.
 
 1. Archives the ignored files outside the discard list (notes, `.env`,
    local certificates) to `~/.local/state/worktree-sweep/archive/<repo>/`.
-2. Reads the ignored files and the lock once more, and keeps the worktree if
-   either changed.
+2. Runs every check once more, and keeps the worktree if one fails or an
+   ignored file or the lock changed since the archive.
 3. Releases a dead Claude Code lock with `git worktree unlock`.
 4. Runs `git worktree remove` without `--force`, so git refuses anything
    that is not clean.

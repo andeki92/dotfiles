@@ -11,7 +11,8 @@ _worktree_sweep_check() {
   local state="${XDG_STATE_HOME:-$HOME/.local/state}" job="$(<"$plist")"
   if [[ "$job" == *"<key>XDG_STATE_HOME</key>"* ]]; then
     state="${job#*<key>XDG_STATE_HOME</key>*<string>}"
-    state="${${state%%</string>*}//&amp;/&}"
+    state="${${${state%%</string>*}//&lt;/<}//&gt;/>}"
+    state="${state//&amp;/&}"  # last, or "&amp;lt;" would decode twice
   fi
   state+="/worktree-sweep"
   local ctl="worktree-sweepctl"
