@@ -249,7 +249,8 @@ pub fn load(dir: &Path) -> Vec<Day> {
 pub fn update(dir: &Path, roots: [(Source, PathBuf); 2], tz: &TimeZone) -> Vec<Day> {
     // One at a time, from reading the days to writing them: the charts, a
     // report and the status line may all want to at once, and the slowest
-    // would put back what it read first.
+    // would put back what it read first. Where there is no lock to be had, a
+    // history that two may write at once is still better than none.
     let _held = lock(dir);
     settle(roots.map(|(source, root)| (source, renew(source, &source.folder(dir), &root, tz))))
 }

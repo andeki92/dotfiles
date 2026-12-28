@@ -2,7 +2,7 @@
 //!
 //! A transcript is Claude Code's own file and its shape moves between
 //! versions, so every field is optional and a line that doesn't read is
-//! counted, not fatal. No conversation text leaves here, only the first line
+//! counted, not fatal. No prompt or reply leaves here, only the first line
 //! of a failure or a refusal, shortened (see [`super::text::gist`]).
 
 use std::cell::RefCell;

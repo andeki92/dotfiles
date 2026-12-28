@@ -11,7 +11,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -39,15 +39,22 @@ const CHUNK: usize = 1 << 20;
 /// Linux has one temporary directory for everyone, where another user may
 /// have made a folder by this name. One that isn't ours is not used.
 pub fn default_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join("claude-statusline");
-    if is_ours(&dir) {
-        return dir;
-    }
-    crate::limits::default_dir().map_or(dir, |state| state.join("cache"))
+    let shared = std::env::temp_dir().join("claude-statusline");
+    choose(shared, crate::limits::default_dir())
 }
 
-/// Whether `dir` is a folder of this user's that others can't write in. Makes
-/// it when nothing is there.
+/// `shared` if it is ours, or else a folder in `state`. With neither, a place
+/// that nothing can be kept in or read from: the panel does without.
+fn choose(shared: PathBuf, state: Option<PathBuf>) -> PathBuf {
+    if is_ours(&shared) {
+        return shared;
+    }
+    state.map_or("/dev/null".into(), |state| state.join("cache"))
+}
+
+/// Whether `dir` is a folder of this user's that no one else can write in.
+/// Makes it when nothing is there. One that its group can write in, as the
+/// plugin makes it under a umask of 002, is closed to them first.
 fn is_ours(dir: &Path) -> bool {
     let look = || fs::symlink_metadata(dir);
     let meta = look().or_else(|_| {
@@ -56,7 +63,12 @@ fn is_ours(dir: &Path) -> bool {
     });
     // SAFETY: geteuid takes nothing, touches no memory and can't fail.
     let me = unsafe { libc::geteuid() };
-    meta.is_ok_and(|m| m.is_dir() && m.uid() == me && m.mode() & 0o002 == 0)
+    let Ok(m) = meta else { return false };
+    if !m.is_dir() || m.uid() != me || m.mode() & 0o002 != 0 {
+        return false;
+    }
+    let closed = fs::Permissions::from_mode(m.mode() & 0o7755);
+    m.mode() & 0o020 == 0 || fs::set_permissions(dir, closed).is_ok()
 }
 
 pub fn skills(transcript: &Path, dir: &Path) -> Vec<SkillUse> {
@@ -140,7 +152,10 @@ pub fn limits(sent: Option<&RateLimits>, dir: &Path, now: i64) -> RateLimits {
     }
     // Another session may have written the other window meanwhile, so what is
     // there is read again by one at a time.
-    let _held = lock(dir);
+    // Without a turn nothing is written: the next redraw tries again.
+    let Some(_held) = lock(dir) else {
+        return merged;
+    };
     let (merged, changed) = merge(sent, &path, now);
     if let Some(json) = changed {
         save_bytes(&path, &json);
@@ -178,8 +193,7 @@ fn merge(sent: Option<&RateLimits>, path: &Path, now: i64) -> (RateLimits, Optio
 }
 
 /// Holds `dir` for one process at a time, until what is returned is dropped.
-/// Without a lock to be had the work goes on: it is better done twice than
-/// not at all.
+/// `None` when there is no lock to be had.
 pub(crate) fn lock(dir: &Path) -> Option<File> {
     fs::create_dir_all(dir).ok()?;
     let file = fs::OpenOptions::new()
@@ -351,7 +365,7 @@ mod tests {
 
     #[test]
     fn a_folder_or_file_another_user_could_have_laid_out_is_not_used() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::symlink;
         let (_, root) = scratch("planted");
         fs::create_dir_all(&root).unwrap();
         let (dir, link) = (root.join("new"), root.join("link"));
@@ -360,6 +374,13 @@ mod tests {
         assert!(!is_ours(&link));
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
         assert!(!is_ours(&dir));
+        assert_eq!(choose(dir.clone(), Some(root.clone())), root.join("cache"));
+        let nowhere = choose(dir.clone(), None);
+        assert!(!save_bytes(&nowhere.join("a.json"), b"x") && lock(&nowhere).is_none());
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(is_ours(&dir));
+        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o755);
 
         let (path, other) = (root.join("a.json"), root.join("other"));
         fs::write(&other, "theirs").unwrap();
@@ -378,6 +399,15 @@ mod tests {
         let file = File::open(dir.join(".lock")).unwrap();
         assert!(file.try_lock().is_err());
         drop(held);
+        // No lock, no write: a folder where its file should be.
+        let (_, dir) = scratch("no-lock");
+        fs::create_dir_all(dir.join(".lock")).unwrap();
+        let sent = RateLimits {
+            five_hour: Some(window(22.0, 1_000)),
+            seven_day: None,
+        };
+        assert!(limits(Some(&sent), &dir, 100).five_hour.is_some());
+        assert!(!dir.join("rate-limits.json").exists());
         assert!(file.try_lock().is_ok());
     }
 

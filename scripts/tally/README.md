@@ -115,19 +115,20 @@ tally report --json | jq '.refused[:20]'             # every row
 how the last whole one changed from the one before. A period under way, or cut
 short by where the history starts, is marked `~` and never compared.
 
-No conversation text is in it, but a reason is a line of a program's output.
-Numbers, ids, folders, addresses and what looks like a key are blanked, but a
-name or a secret of plain letters can get through, so read one before you share
-it.
+Your prompts and the replies to them are not in it, but each reason is a line of
+a program's output, copied from the transcript. Numbers, ids, folders, addresses
+and what looks like a key are blanked, but a name or a secret of plain letters
+can get through, so read one before you share it.
 
 ### The history
 
 Claude Code deletes transcripts after `cleanupPeriodDays`, and reading months
 of them takes a while. So each day is kept as a small file in
 `~/.local/state/tally/history/`: who did what work, on which issue
-and model, with its tokens, and which calls were wasted, but no conversation
-text. The report and the charts read those, after reading what is new since the
-newest one. The first time reads every transcript there is. The status line
+and model, with its tokens, and which calls were wasted and why. That reason is
+one masked line of output, as above; prompts and replies are left out. The
+report and the charts read those, after reading what is new since the newest
+one. The first time reads every transcript there is. The status line
 starts `tally history` in the background once a day, so days are
 kept whether or not anyone looks. pi's days are in `pi/` in the same folder,
 since either's transcripts may be gone before the other's.
