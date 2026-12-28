@@ -1,0 +1,136 @@
+# claude-statusline
+
+A Claude Code status line in the manner of a 1970s mission console: colour
+on dark, block gauges with a painted redline, and an annunciator panel.
+
+```
+▐ACME▌ ░▒▓ worktree-statusline · OPUS 5.5 ▓▒░ ───────   BURN 7D  T+01:42:00
+CTX   𜵈𜵈𜵈𜵈▖▖▖▖▖▖▖▖▖  31%  312K/1M      CACHE 𜵈𜵈𜵈𜵈𜵈𜵈𜵈𜵈𜵈𜵈𜵈▖▖  84%  WARM 4:32
+5H    𜵈𜵈𜵈▖▖▎▖▖▖▖▖▖▖  22%  →14:00       7D    𜵈𜵈𜵈▎𜵈𜵈▖▖▖▖▖▖▖  48%  →FRI 09:00
+SKL   grill 4K · spec-write 6K · spec-critique 5K                      ≈15K
+```
+
+Run `claude-statusline --demo` to see it in colour, in four states from a
+fresh session to the red line.
+
+- **CTX**: context window used, and tokens against the window's size.
+- **CACHE**: prompt cache hit ratio for the session, and a countdown to the
+  cache going cold, orange in its last minute.
+- **5H / 7D**: the subscription usage windows and when each resets, in local
+  time. The segment in the bright text colour is now: how far through the
+  window you are, so fill ahead of it is spending faster than the window
+  refills. Claude Code sends these only to Pro and Max subscribers, and not
+  on every redraw, so a window it leaves out shows the last reading any
+  session saw, faint, until that window resets.
+- **SKL**: skills loaded into the context since the last compaction, with an
+  estimated token cost each (characters / 4) and in total. Claude Code does
+  not give a status line the `/context` breakdown, so this is read from the
+  session transcript; the oldest loads fold into `+N` when the row is full.
+- **T+**: the session's mission clock.
+
+Usage bars are banded like a tachometer: the empty cells past 60% are
+painted dim orange and past 85% dim red, so the redline shows before the
+fill reaches it, and the fill takes each band's colour as it climbs.
+
+The annunciator lamps sit dark until they matter:
+
+| Lamp | Lights when |
+|---|---|
+| `COMPACT` | context passes 60% (orange) or 85% (red) |
+| `COLD` | the prompt cache has gone cold |
+| `BURN 5H`, `BURN 7D` | the pace so far would hit the limit before the reset (orange), or 90% is gone (red) |
+
+A red lamp flashes, and while one is lit the project plate turns red: master
+caution.
+
+While an akle-skills ship or build
+run is active, a row under the header names it, `SHIP  #127 ▸ IMPLEMENT`,
+with two lamps of its own at the edge: `RISKY` (red, or dark for a run judged
+safe) and whose move it is, `GATE` (yours), `WORKING` or `TICKET` (a stopped
+build waiting on its ticket). The plugin writes the run to
+`$TMPDIR/claude-statusline/run-<session_id>.json`; without that file there is
+no run row.
+
+When the header is short of room, dark lamps give way first, then the
+branch, then lit lamps. The run row gives up its dark lamp, then shortens its
+stage, then drops it.
+
+The panel fills the terminal (`COLUMNS`, less a few columns for Claude
+Code's own indent). The four gauges sit four across, two by two, or stacked,
+whichever keeps every bar at least 8 cells long, and the bars stretch into
+whatever is left. Every gauge shares one geometry, so the columns line up on
+every row at every width.
+
+The default palette is Catppuccin Macchiato, to match a terminal themed with
+it. `CLAUDE_STATUSLINE_THEME=amber` or `=green` swaps it for amber or P1
+green phosphor.
+`NO_COLOR` drops the colour.
+
+## Report
+
+`claude-statusline report` reads Claude Code's transcripts and says what the
+work went to: by day, by who did it (the main chat, a skill in it, a kind of
+subagent), by project, model and issue, and which calls were refused or
+failed, grouped by reason. It covers the last 14 days unless told otherwise.
+
+```bash
+claude-statusline report --days 30 --project acme
+claude-statusline report --since 2026-12-01 --until 2026-12-15   # the 15th left out
+claude-statusline report --json | jq '.refused[:20]'             # every row
+```
+
+- **Dollars** are API list prices, a measure of work and not a bill. The
+  table is in `src/report/prices.rs` with the day it was read; a model
+  missing from it is named at the top and counts as $0. The advisor has a
+  column of its own, since Claude Code leaves it out of a reply's usage.
+- **Issues** come from branch and worktree names (`123-flaky-tests`). A
+  subagent often runs on the default branch, so it goes by its own
+  worktree's branch, then the `#123` or `!45` it was started for, then the
+  agent that started it. Work with none of these is summed as naming no issue.
+- **Failed** leaves out what a nonzero exit is for: a test, lint or build
+  that says no, and a `grep` that finds nothing. Those are only counted.
+- **Plan windows** come from the status line, which writes each rise in 5H
+  and 7D to `~/.local/state/claude-statusline/limits.jsonl` (under
+  `XDG_STATE_HOME` if set). Claude Code keeps no history of them, so it
+  starts the day this version is installed.
+
+No conversation text is in it, but a reason is a line of a program's output
+with numbers, ids and folders blanked, so read one before you share it.
+
+## Install
+
+`scripts/bootstrap.sh` builds it into `~/.cargo/bin` on every run where cargo
+is installed. To install a change from here at once:
+
+```bash
+cargo install --locked --root ~/.cargo --path .
+```
+
+`config/claude/.claude/settings.json` runs it:
+
+```json
+"statusLine": {
+  "type": "command",
+  "command": "~/.cargo/bin/claude-statusline",
+  "refreshInterval": 1
+}
+```
+
+It belongs in user settings: a plugin cannot set the main status line.
+
+A terminal resize is not one of the events that redraws the status line, so
+`refreshInterval` redraws it every second to pick up the new `COLUMNS`, tick
+the clock and the cache countdown, and flash the lamps. A run costs about
+1.5 ms and 3 MB: the transcript scan resumes from where the last run
+stopped, saved per session under `$TMPDIR/claude-statusline/`.
+
+## Develop
+
+```bash
+cargo test
+cargo clippy --all-targets -- -D warnings
+claude-statusline --demo
+NO_COLOR=1 COLUMNS=100 cargo run -q < tests/fixtures/full.json
+```
+
+The stdin schema is at <https://code.claude.com/docs/en/statusline>.

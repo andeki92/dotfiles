@@ -1,0 +1,307 @@
+//! The report as text: the top of each list, widths made to line up.
+
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use unicode_width::UnicodeWidthStr;
+
+use super::{Issue, Report, Row, Waste};
+
+/// Rows shown of a list; the JSON has them all.
+const TOP: usize = 12;
+
+pub fn text(r: &Report, tz: &TimeZone) -> String {
+    let mut out = String::new();
+    let o = &mut out;
+    let total = r.value.total();
+    let days = counted((r.to - r.from).max(0).unsigned_abs().div_ceil(86400), "day");
+    let whose = r
+        .project
+        .as_deref()
+        .map(|p| format!(" in {p}"))
+        .unwrap_or_default();
+    line(
+        o,
+        format!(
+            "CLAUDE CODE{whose}, {} to {} ({days})",
+            day(r.from, tz),
+            day(r.to, tz)
+        ),
+    );
+    line(
+        o,
+        format!(
+            "{} at API list prices of {}: a measure of work, not a bill",
+            usd(total),
+            r.prices_as_of
+        ),
+    );
+    line(
+        o,
+        format!(
+            "{}, {}, {}",
+            counted(r.sessions as u64, "session"),
+            counted(r.replies as u64, "reply"),
+            counted(r.transcripts as u64, "transcript") + " read"
+        ),
+    );
+    if r.agreement.recorded > 0.0 {
+        let a = r.agreement;
+        line(
+            o,
+            format!(
+                "{:.0}% of what Claude Code recorded for the {} sessions that have both",
+                100.0 * a.computed / a.recorded,
+                a.sessions
+            ),
+        );
+    }
+    for (model, n) in &r.unpriced {
+        line(
+            o,
+            format!("! {n} replies by {model} have no price here and count as $0"),
+        );
+    }
+    if r.unread_lines > 0 {
+        line(
+            o,
+            format!("! {} transcript lines could not be read", r.unread_lines),
+        );
+    }
+
+    // The latest month: a longer span reads better as JSON.
+    let from = r.days.len().saturating_sub(31);
+    rows(o, "DAYS", &r.days[from..], total, "sessions", 31);
+    rows(o, "WHO DID THE WORK", &r.actors, total, "runs", TOP);
+    rows(o, "PROJECTS", &r.projects, total, "sessions", TOP);
+    rows(o, "MODELS", &r.models, total, "sessions", TOP);
+    issues(o, r, tz);
+    wastes(o, "REFUSED: by a rule, a hook or auto mode", &r.refused);
+    wastes(o, "FAILED: ran and went wrong", &r.failed);
+    line(
+        o,
+        format!(
+            "  not counted: {} failed tests, lints and builds (--json has them), {} exits that were answers",
+            r.checks_failed.iter().map(|w| w.count).sum::<usize>(),
+            r.answers
+        ),
+    );
+
+    head(o, "CONTEXT");
+    line(
+        o,
+        format!(
+            "  {} compactions, median {:.0}K tokens before",
+            r.compactions.count,
+            r.compactions.median / 1000.0
+        ),
+    );
+    head(o, "PLAN WINDOWS");
+    if r.windows.is_empty() {
+        line(
+            o,
+            "  no readings yet: the status line records them from now on".into(),
+        );
+    }
+    let from = r.windows.len().saturating_sub(TOP);
+    for w in &r.windows[from..] {
+        line(
+            o,
+            format!(
+                "  {:<10} resets {}  peak {:>3.0}%  {} readings",
+                w.window,
+                minute(w.reset, tz),
+                100.0 * w.peak,
+                w.readings
+            ),
+        );
+    }
+    for (kind, n) in &r.limited {
+        line(
+            o,
+            format!(
+                "  {kind} turned requests away in {n} window{}",
+                if *n == 1 { "" } else { "s" }
+            ),
+        );
+    }
+    out
+}
+
+fn rows(o: &mut String, title: &str, rows: &[Row], total: f64, runs: &str, top: usize) {
+    head(o, title);
+    line(
+        o,
+        format!(
+            "  {:<34}{:>9}{:>9}{:>9}{:>6}{:>10}{:>9}",
+            "", "total", "own", "advisor", "", runs, "each"
+        ),
+    );
+    for r in rows.iter().take(top) {
+        let all = r.value.total();
+        line(
+            o,
+            format!(
+                "  {}{:>9}{:>9}{:>9}{:>5.0}%{:>10}{:>9}",
+                fit(&r.name, 34),
+                usd(all),
+                usd(r.value.own),
+                usd(r.value.advisor),
+                100.0 * all / total.max(f64::MIN_POSITIVE),
+                r.runs,
+                usd(all / r.runs.max(1) as f64)
+            ),
+        );
+    }
+    more(o, rows.len(), top);
+}
+
+fn issues(o: &mut String, r: &Report, tz: &TimeZone) {
+    head(o, "ISSUES");
+    let (v, n) = (r.issue_value, r.issue_reviews);
+    if v.count == 0 {
+        return line(o, "  none found".into());
+    }
+    line(
+        o,
+        format!(
+            "  {} issues: median {}, one in ten over {}, most {}",
+            v.count,
+            usd(v.median),
+            usd(v.p90),
+            usd(v.max)
+        ),
+    );
+    line(
+        o,
+        format!(
+            "  review runs each: median {:.0}, one in ten over {:.0}, most {:.0}",
+            n.median, n.p90, n.max
+        ),
+    );
+    line(
+        o,
+        format!("  {} of work names no issue", usd(r.no_issue.total())),
+    );
+    line(
+        o,
+        format!(
+            "  {:<24}{:>8}{:>9}{:>8}{:>8}{:>9}{:>9}{:>8}  {}",
+            "", "total", "advisor", "agents", "reviews", "compacts", "refused", "failed", "days"
+        ),
+    );
+    for i in r.issues.iter().take(TOP) {
+        let name = format!("{} {}", i.project, i.issue);
+        line(
+            o,
+            format!(
+                "  {}{:>8}{:>9}{:>8}{:>8}{:>9}{:>9}{:>8}  {}",
+                fit(&name, 24),
+                usd(i.value.total()),
+                usd(i.value.advisor),
+                i.agents,
+                i.reviews,
+                i.compactions,
+                i.refused,
+                i.failed,
+                span(i, tz)
+            ),
+        );
+    }
+    more(o, r.issues.len(), TOP);
+}
+
+fn span(i: &Issue, tz: &TimeZone) -> String {
+    let (a, b) = (day(i.first, tz), day(i.last, tz));
+    if a == b { a } else { format!("{a} to {b}") }
+}
+
+fn wastes(o: &mut String, title: &str, rows: &[Waste]) {
+    head(o, title);
+    let calls: usize = rows.iter().map(|w| w.count).sum();
+    line(o, format!("  {calls} calls"));
+    for w in rows.iter().take(TOP) {
+        line(
+            o,
+            format!("  {:>5}  {}  {}", w.count, fit(&w.what, 18), w.why),
+        );
+        let sessions = counted(w.sessions as u64, "session");
+        line(o, format!("{:29}in {sessions}, by {}", "", by(&w.by)));
+    }
+    more(o, rows.len(), TOP);
+}
+
+/// `1 day`, `2 days`, `2 replies`.
+fn counted(n: u64, one: &str) -> String {
+    match one.strip_suffix('y') {
+        _ if n == 1 => format!("1 {one}"),
+        Some(stem) if one != "day" => format!("{n} {stem}ies"),
+        _ => format!("{n} {one}s"),
+    }
+}
+
+/// The three who did it most.
+fn by(counts: &BTreeMap<String, usize>) -> String {
+    let mut v: Vec<_> = counts.iter().collect();
+    v.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+    v.iter()
+        .take(3)
+        .map(|(who, n)| format!("{who} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn head(o: &mut String, title: &str) {
+    line(o, format!("\n{title}"));
+}
+
+fn more(o: &mut String, len: usize, top: usize) {
+    if len > top {
+        line(o, format!("  and {} more (--json has all)", len - top));
+    }
+}
+
+fn line(o: &mut String, s: String) {
+    let _ = writeln!(o, "{}", s.trim_end());
+}
+
+/// `s` padded or cut to `width` columns.
+fn fit(s: &str, width: usize) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if s.width() > width - 1 && out.width() + 2 >= width {
+            out.push('…');
+            break;
+        }
+        out.push(c);
+    }
+    let pad = width.saturating_sub(out.width());
+    out + &" ".repeat(pad)
+}
+
+fn usd(v: f64) -> String {
+    if v == 0.0 {
+        "-".into()
+    } else if v < 10.0 {
+        format!("${v:.2}")
+    } else {
+        format!("${v:.0}")
+    }
+}
+
+pub(super) fn day(t: i64, tz: &TimeZone) -> String {
+    stamp(t, tz, "%Y-%m-%d")
+}
+
+fn minute(t: i64, tz: &TimeZone) -> String {
+    stamp(t, tz, "%Y-%m-%d %H:%M")
+}
+
+fn stamp(t: i64, tz: &TimeZone, format: &str) -> String {
+    Timestamp::from_second(t).map_or_else(
+        |_| "?".into(),
+        |t| t.to_zoned(tz.clone()).strftime(format).to_string(),
+    )
+}

@@ -44,7 +44,7 @@ node, python, uv, starship, atuin, herdr and Claude Code. A role adds to it:
 |------|------|
 | `infra` | kubectl, kubectx/kubens, helm, talosctl, cilium, sops, age, OpenTofu |
 | `jvm` | Java (LTS), Gradle |
-| `rust` | Rust, rust-analyzer, cargo-binstall |
+| `rust` | Rust, rust-analyzer, cargo-binstall; Claude Code's status line, which is built with it |
 | `go` | Go |
 | `agents` | the ant CLI on macOS; Pi in its [pi-sandbox](https://github.com/andeki92/pi-sandbox) micro-VM |
 | `geo` | GDAL |
@@ -124,6 +124,14 @@ keeps any it cannot prove finished
 report mode, and bootstrap keeps its installed copy current. A new shell
 says when it has stopped completing runs.
 
+## Status line and usage report
+
+`scripts/claude-statusline/` is Claude Code's status line, a small Rust
+program ([its README](scripts/claude-statusline/README.md)). Bootstrap builds
+it into `~/.cargo/bin` where cargo is installed, so a pull that changes it
+reaches the machine with the rest. `claude-statusline report` says what the
+last two weeks of Claude Code work went to, and which calls were wasted.
+
 ## Portability rules
 
 - **No machine's paths in a tracked file.** Use `$HOME` or `~`. Whatever really
@@ -148,6 +156,7 @@ says when it has stopped completing runs.
 │   ├── post-stow.sh      # platform git config and identities
 │   ├── installers.sh     # CLIs with their own installers (Claude Code, hf)
 │   ├── *-setup.sh, pi-*  # per-role setup, run by bootstrap.sh
+│   ├── claude-statusline/ # Claude Code's status line and usage report (Rust)
 │   └── worktree-sweep/   # daily removal of finished git worktrees
 ├── CONTEXT.md            # vocabulary for people and agents
 └── docs/
