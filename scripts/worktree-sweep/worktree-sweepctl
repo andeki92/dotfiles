@@ -4,7 +4,7 @@
 # finished git worktrees (README.md in this directory).
 #
 # Usage:
-#   ./worktree-sweepctl install [--root DIR ...]  # copy the script, write config and job (report mode)
+#   ./worktree-sweepctl install [--root DIR ...]  # copy the script, set roots (in report mode), load the job
 #   ./worktree-sweepctl uninstall     # unload and remove the job and its copy (config, logs stay)
 #   ./worktree-sweepctl status        # loaded or not, mode, how the last runs went
 #   ./worktree-sweepctl run           # run now through launchd, skipping the once-a-day gate
@@ -20,8 +20,19 @@ SOURCE="$SELF_DIR/worktree_sweep.py"
 LABEL="local.worktree-sweep"
 PLIST_PATH="$HOME/Library/LaunchAgents/${LABEL}.plist"
 LOG_PATH="$HOME/Library/Logs/${LABEL}.log"
-CONFIG_PATH="${XDG_CONFIG_HOME:-$HOME/.config}/worktree-sweep/config.toml"
-STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/worktree-sweep"
+
+# A folder the job runs with. An installed job's own answer comes first, so
+# 'mode report' from a shell with other XDG variables still edits the config
+# the job reads.
+job_dir() {
+  local dir=""
+  [[ -f "$PLIST_PATH" ]] && dir="$(plutil -extract "EnvironmentVariables.$1" raw -o - "$PLIST_PATH" 2>/dev/null)" || dir=""
+  echo "${dir:-$2}"
+}
+CONFIG_HOME="$(job_dir XDG_CONFIG_HOME "${XDG_CONFIG_HOME:-$HOME/.config}")"
+STATE_HOME="$(job_dir XDG_STATE_HOME "${XDG_STATE_HOME:-$HOME/.local/state}")"
+CONFIG_PATH="$CONFIG_HOME/worktree-sweep/config.toml"
+STATE_DIR="$STATE_HOME/worktree-sweep"
 # The job runs this installed copy, never the checkout: a checkout can be on
 # another branch, mid-rebase or holding uncommitted edits when the timer fires.
 LIBEXEC="$HOME/.local/libexec/worktree-sweep"
@@ -100,46 +111,24 @@ xml_escape() {
   printf '%s' "$s"
 }
 
-toml_string() {
-  local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  printf '"%s"' "$s"
-}
-
-write_config() {
-  local roots=("$@") line="" root
-  for root in "${roots[@]}"; do
-    [[ -d "$root" ]] || die "not a directory: $root"
-    root="$(cd "$root" && pwd -P)"
-    line+="${line:+, }$(toml_string "$root")"
-  done
-  mkdir -p "$(dirname "$CONFIG_PATH")"
-  cat >"$CONFIG_PATH" <<CONFIG
-# worktree-sweep's machine-local settings (scripts/worktree-sweep/README.md).
-# The folders scanned for git repositories and their worktrees:
-roots = [$line]
-# "report" lists what a run would remove; "apply" removes it.
-mode = "report"
-# Further keys and their defaults: idle_days = 3, max_removals = 25,
-# scan_depth = 4, archive_max_mb = 100, min_interval_hours = 20,
-# escalate_hours = 48, discard = [...], keep_markers = [".specs"].
-CONFIG
-  echo "wrote $CONFIG_PATH"
+# Read or change the config with the script that runs on it, so both parse it
+# the same way: --show-mode, --set-mode MODE, --set-roots DIR...
+config_tool() {
+  local python
+  python="$(find_python)" || die "no python3 >= 3.11 found"
+  "$python" -I "$SOURCE" --config "$CONFIG_PATH" "$@"
 }
 
 # Copy the script and write the launcher, each replaced in one step, so a run
-# that starts meanwhile sees the old files or the new ones.
+# that starts meanwhile sees the old files or the new ones. Each step returns
+# its failure: 'set -e' is off in a function whose caller checks it.
 install_code() {
   local python="$1" version="$2" tmp
-  mkdir -p "$LIBEXEC"
-  chmod 700 "$LIBEXEC"
-  tmp="$(mktemp "$LIBEXEC/.install.XXXXXX")"
-  cp -- "$SOURCE" "$tmp"
-  chmod 600 "$tmp"
-  mv -f -- "$tmp" "$INSTALLED"
-  tmp="$(mktemp "$LIBEXEC/.install.XXXXXX")"
-  cat >"$tmp" <<LAUNCH
+  mkdir -p "$LIBEXEC" && chmod 700 "$LIBEXEC" || return 1
+  tmp="$(mktemp "$LIBEXEC/.install.XXXXXX")" || return 1
+  cp -- "$SOURCE" "$tmp" && chmod 600 "$tmp" && mv -f -- "$tmp" "$INSTALLED" || return 1
+  tmp="$(mktemp "$LIBEXEC/.install.XXXXXX")" || return 1
+  cat >"$tmp" <<LAUNCH || return 1
 #!/bin/bash
 # worktree-sweep's launchd entry point, written by worktree-sweepctl install.
 # Code $version; Python pinned by version (worktree-sweepctl, find_python).
@@ -150,8 +139,7 @@ python=$(printf %q "$python")
 export WORKTREE_SWEEP_VERSION=$(printf %q "$version")
 exec "\$python" -I $(printf %q "$INSTALLED") "\$@"
 LAUNCH
-  chmod 700 "$tmp"
-  mv -f -- "$tmp" "$LAUNCHER"
+  chmod 700 "$tmp" && mv -f -- "$tmp" "$LAUNCHER"
 }
 
 calendar_entries() {
@@ -189,6 +177,10 @@ write_plist() {
         <string>$(xml_escape "$(job_path)")</string>
         <key>LANG</key>
         <string>en_US.UTF-8</string>
+        <key>XDG_CONFIG_HOME</key>
+        <string>$(xml_escape "$CONFIG_HOME")</string>
+        <key>XDG_STATE_HOME</key>
+        <string>$(xml_escape "$STATE_HOME")</string>
     </dict>
     <key>WorkingDirectory</key>
     <string>$(xml_escape "$STATE_DIR")</string>
@@ -229,7 +221,7 @@ wait_idle() {
   die "a sweep has been running for 2 minutes; try again when it ends"
 }
 
-unload() {
+bootout() {
   loaded || return 0
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
   local i
@@ -237,31 +229,51 @@ unload() {
     loaded || return 0
     sleep 0.5
   done
-  die "launchd did not unload $LABEL"
+  return 1
 }
 
-# Swap the job's plist: enable before bootstrap (a disabled label refuses to
-# load), check bootstrap, and put the previous job back if it fails.
+unload() { bootout || die "launchd did not unload $LABEL"; }
+
+# What a job is made of, kept aside until the new one has loaded.
+JOB_FILES=("$INSTALLED" "$LAUNCHER" "$PLIST_PATH")
+
+# Swap the code and the plist: enable before bootstrap (a disabled label
+# refuses to load), and check that launchd has the job.
+swap_job() {
+  local new="$1" python="$2" version="$3"
+  install_code "$python" "$version" || return 1
+  mv -f -- "$new" "$PLIST_PATH" || return 1
+  launchctl enable "$DOMAIN/$LABEL" || return 1
+  launchctl bootstrap "$DOMAIN" "$PLIST_PATH" || return 1
+  loaded
+}
+
+# Swap the job, and put the previous one back, code and plist, if that fails.
 reload() {
-  local new="$1" backup="$STATE_DIR/previous.plist" had=0
-  if [[ -f "$PLIST_PATH" ]]; then
-    cp -p -- "$PLIST_PATH" "$backup"
-    had=1
-  fi
+  local work="$1" f had=0
+  shift
   wait_idle
+  mkdir "$work/previous"
+  for f in "${JOB_FILES[@]}"; do
+    if [[ -f "$f" ]]; then cp -p -- "$f" "$work/previous/"; fi
+  done
+  [[ -f "$PLIST_PATH" ]] && had=1
   unload
-  mv -f -- "$new" "$PLIST_PATH"
-  launchctl enable "$DOMAIN/$LABEL"
-  if ! launchctl bootstrap "$DOMAIN" "$PLIST_PATH"; then
-    if (( had )); then
-      mv -f -- "$backup" "$PLIST_PATH"
-      launchctl bootstrap "$DOMAIN" "$PLIST_PATH" || true
-      die "launchctl bootstrap failed; the previous job is back"
+  swap_job "$work/job.plist" "$@" && return 0
+
+  bootout || true
+  for f in "${JOB_FILES[@]}"; do
+    if [[ -f "$work/previous/$(basename "$f")" ]]; then
+      mv -f -- "$work/previous/$(basename "$f")" "$f" || die "the new job failed to load, and $f could not be put back: $LABEL is NOT loaded"
+    else
+      rm -f -- "$f"
     fi
-    die "launchctl bootstrap failed"
+  done
+  (( had )) || die "the new job failed to load; nothing is installed"
+  if launchctl bootstrap "$DOMAIN" "$PLIST_PATH" && loaded; then
+    die "the new job failed to load; the previous job and its code are back"
   fi
-  if (( had )); then rm -f -- "$backup"; fi
-  loaded || die "$LABEL is not loaded after bootstrap"
+  die "the new job failed to load, and so did the previous one: $LABEL is NOT loaded. Its files are back; run install again"
 }
 
 cmd_install() {
@@ -280,7 +292,7 @@ cmd_install() {
     echo "note: installing uncommitted changes to worktree_sweep.py ($version)" >&2
   fi
   if [[ ${#roots[@]} -gt 0 ]]; then
-    write_config "${roots[@]}"
+    config_tool --set-roots "${roots[@]}"
   elif [[ ! -f "$CONFIG_PATH" ]]; then
     die "no config yet: pass --root DIR (one or more)"
   fi
@@ -288,17 +300,17 @@ cmd_install() {
 
   mkdir -p "$STATE_DIR" "$(dirname "$PLIST_PATH")" "$(dirname "$LOG_PATH")"
   chmod 700 "$STATE_DIR"
-  install_code "$python" "$version"
 
-  local tmp
-  tmp="$(mktemp "$STATE_DIR/job.XXXXXX")"
-  write_plist "$tmp"
-  plutil -lint "$tmp" >/dev/null || { rm -f -- "$tmp"; die "the generated plist does not lint"; }
-  if loaded && cmp -s "$tmp" "$PLIST_PATH"; then
-    rm -f -- "$tmp"
+  # Global, for the trap: the new plist, and the previous job while it is swapped.
+  WORK="$(mktemp -d "$STATE_DIR/install.XXXXXX")"
+  trap 'rm -rf -- "$WORK"' EXIT
+  write_plist "$WORK/job.plist"
+  plutil -lint "$WORK/job.plist" >/dev/null || die "the generated plist does not lint"
+  if loaded && cmp -s "$WORK/job.plist" "$PLIST_PATH"; then
+    install_code "$python" "$version" || die "could not write the new copy to $LIBEXEC"
     echo "job unchanged: $LABEL"
   else
-    reload "$tmp"
+    reload "$WORK" "$python" "$version"
     echo "loaded: $LABEL, at $TIMES (once a day at most)"
   fi
   echo "code: $version, python: $python"
@@ -318,7 +330,7 @@ cmd_uninstall() {
 
 mode_now() {
   [[ -f "$CONFIG_PATH" ]] || { echo "(no config)"; return; }
-  grep -E '^mode *= *"' "$CONFIG_PATH" | head -1 | sed -E 's/^mode *= *"([a-z]+)".*/\1/'
+  config_tool --show-mode 2>/dev/null || echo "(cannot read $CONFIG_PATH)"
 }
 
 status_field() {
@@ -374,11 +386,9 @@ cmd_mode() {
   local want="${1:-}"
   [[ "$want" == report || "$want" == apply ]] || die "mode is report or apply"
   [[ -f "$CONFIG_PATH" ]] || die "no config yet: run install --root DIR"
-  local tmp
-  tmp="$(mktemp "$CONFIG_PATH.XXXXXX")"
-  sed -E "s/^mode *= *\"[a-z]+\"/mode = \"$want\"/" "$CONFIG_PATH" >"$tmp"
-  mv -- "$tmp" "$CONFIG_PATH"
-  echo "mode: $(mode_now)"
+  config_tool --set-mode "$want"
+  [[ "$(mode_now)" == "$want" ]] || die "mode is $(mode_now), not $want: see $CONFIG_PATH"
+  echo "mode: $want ($CONFIG_PATH)"
 }
 
 cmd_logs() {

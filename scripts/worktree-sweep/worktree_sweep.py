@@ -22,12 +22,16 @@ Checks, in order (README.md says why each one exists):
 
 Usage:
   worktree_sweep.py [--apply] [--config PATH] [--no-sync] [--json] [--notify] [--launchd]
+  worktree_sweep.py [--config PATH] --show-mode | --set-mode MODE | --set-roots DIR...
 
 --launchd is the scheduled run. It skips when a run completed within
 min_interval_hours (unless 'worktree-sweepctl run' left a run-now file),
 defers quietly while the forge answers for no repository (until
 escalate_hours), and prints nothing; status.json, completed.stamp and
 attention in the state folder say how it went.
+
+Every worktree is judged before any is removed, and judged again right before
+its own removal, so work that started meanwhile keeps it.
 """
 from __future__ import annotations
 
@@ -48,8 +52,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HOME = Path.home()
-STATE = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local" / "state")) / "worktree-sweep"
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "worktree-sweep" / "config.toml"
+STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "worktree-sweep"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "worktree-sweep" / "config.toml"
 
 DEFAULTS = {
     "roots": [],
@@ -78,7 +82,21 @@ DEFAULTS = {
 
 SKIP_DIRS = {".git", "node_modules", "target", ".build", "DerivedData", ".venv", ".claude", "worktrees"}
 CLAUDE_LOCK = re.compile(r"^claude (?:session|agent) \S+ \(pid (\d+) start (.+)\)\s*$")
-IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "index.lock")
+# sequencer: a cherry-pick or revert of several commits, which can be pending
+# with no *_HEAD file (a conflict resolved with a plain 'git commit').
+IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply",
+               "sequencer", "index.lock")
+
+CONFIG_TEMPLATE = """\
+# worktree-sweep's machine-local settings (scripts/worktree-sweep/README.md).
+# The folders scanned for git repositories and their worktrees:
+roots = []
+# "report" lists what a run would remove; "apply" removes it.
+mode = "report"
+# Further keys and their defaults: idle_days = 3, max_removals = 25,
+# scan_depth = 4, archive_max_mb = 100, min_interval_hours = 20,
+# escalate_hours = 48, discard = [...], keep_markers = [".specs"].
+"""
 
 
 class Refuse(Exception):
@@ -112,6 +130,60 @@ def load_config(path: Path) -> dict:
     return cfg
 
 
+def set_key(text: str, key: str, value) -> str:
+    """The TOML text with one top-level key set, its other lines and the
+    key's own trailing comment as they were."""
+    new = f"{key} = {json.dumps(value, ensure_ascii=False)}"
+    lines = re.split(r"(?<=\n)", text)
+    starts = re.compile(rf"""\s*(?:{key}|"{key}"|'{key}')\s*=""")
+    start = next((i for i, line in enumerate(lines) if starts.match(line)), None)
+    if start is None:
+        return new + "\n" + text  # first, so it lands outside any table
+
+    def parses(s: str) -> bool:
+        try:
+            tomllib.loads(s)
+        except tomllib.TOMLDecodeError:
+            return False
+        return True
+
+    for end in range(start + 1, len(lines) + 1):  # a value can span lines
+        old = "".join(lines[start:end])
+        if parses(old):
+            comment = next((old[m.start():].rstrip() for m in re.finditer(r"\s*#", old) if parses(old[:m.start()])), "")
+            return "".join(lines[:start]) + new + comment + "\n" + "".join(lines[end:])
+    return text
+
+
+def edit_config(path: Path, changes: dict) -> None:
+    """Set top-level keys and leave the rest of the file alone. The result is
+    parsed as a run parses it, and replaces the file only when it differs in
+    exactly these keys."""
+    path = path.resolve()
+    try:
+        text = path.read_text() if path.exists() else CONFIG_TEMPLATE
+        want = tomllib.loads(text) | changes
+        for key, value in changes.items():
+            text = set_key(text, key, value)
+        done = tomllib.loads(text) == want
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"worktree-sweep: cannot edit {path}: {e}")
+    if not done:
+        raise SystemExit(f"worktree-sweep: cannot set {', '.join(changes)} in {path}; edit it by hand")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_private(path, text)
+
+
+def set_roots(path: Path, dirs: list[str]) -> None:
+    """Scan these folders, in report mode: new roots get a report before a removal."""
+    for d in dirs:
+        if not Path(d).is_dir():
+            raise SystemExit(f"worktree-sweep: not a directory: {d}")
+    was = load_config(path)["mode"]
+    edit_config(path, {"roots": [str(Path(d).resolve()) for d in dirs], "mode": "report"})
+    print(f"wrote {path}" + ("; mode is report again until the new roots are reviewed" if was == "apply" else ""))
+
+
 def find_repos(roots: list[Path], depth: int) -> list[Path]:
     repos: list[Path] = []
 
@@ -137,6 +209,10 @@ def find_repos(roots: list[Path], depth: int) -> list[Path]:
 
 def live_cwds() -> list[str]:
     p = run(["lsof", "-a", "-d", "cwd", "-Fn"])
+    # Mounts it cannot stat only warn and leave the status 0; a failed scan can
+    # have listed some processes and missed others.
+    if p.returncode != 0:
+        raise Refuse(f"lsof failed ({p.returncode}); cannot tell what is in use")
     lines = [line[1:] for line in p.stdout.splitlines() if line.startswith("n")]
     if not lines:
         raise Refuse("lsof listed no working directories; cannot tell what is in use")
@@ -216,17 +292,57 @@ def discardable(path: str, patterns: list[str]) -> bool:
     return False
 
 
-def tree_size(p: Path) -> int:
-    if p.is_symlink() or p.is_file():
-        return p.lstat().st_size
-    total = 0
-    for dirpath, _, files in os.walk(p, followlinks=False):
-        for f in files:
-            try:
-                total += (Path(dirpath) / f).lstat().st_size
-            except OSError:
-                pass
-    return total
+def read_changes(wt: Path) -> tuple[int, list[str]] | None:
+    """How many paths are changed or untracked, and the ignored paths; None when git fails."""
+    st = git(wt, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching")
+    if st.returncode != 0:
+        return None
+    fields = st.stdout.split("\0")
+    changes, ignored, i = 0, [], 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        if not entry:
+            continue
+        code, path = entry[:2], entry[3:]
+        if code[0] in "RC":
+            i += 1  # a rename or copy carries its source path next
+        if code == "!!":
+            ignored.append(path)
+        else:
+            changes += 1
+    return changes, ignored
+
+
+def files_to_archive(wt: Path, ignored: list[str], patterns: list[str]) -> dict[str, tuple[int, int]]:
+    """Each file and symlink under the ignored paths that the discard list does
+    not cover, with its size and mtime. git names an ignored directory without
+    its contents, so the list is applied at every level. Raises OSError when
+    any of it cannot be read."""
+    found: dict[str, tuple[int, int]] = {}
+
+    def add(rel: str) -> None:
+        if not discardable(rel, patterns):
+            st = (wt / rel).lstat()
+            found[rel] = (st.st_size, st.st_mtime_ns)
+
+    def fail(e: OSError) -> None:
+        raise e
+
+    for path in ignored:
+        rel = path.rstrip("/")
+        if discardable(path, patterns):
+            continue
+        if (wt / rel).is_symlink() or not (wt / rel).is_dir():
+            add(rel)
+            continue
+        for dirpath, dirs, files in os.walk(wt / rel, onerror=fail, followlinks=False):
+            here = Path(dirpath).relative_to(wt)
+            links = [d for d in dirs if (wt / here / d).is_symlink()]
+            dirs[:] = [d for d in dirs if d not in links and not discardable(f"{here / d}/", patterns)]
+            for name in files + links:
+                add(str(here / name))
+    return found
 
 
 @dataclass
@@ -236,8 +352,8 @@ class Verdict:
     branch: str
     head: str = ""
     reasons: list[str] = field(default_factory=list)
-    to_archive: list[str] = field(default_factory=list)
-    stale_lock: bool = False
+    to_archive: dict[str, tuple[int, int]] = field(default_factory=dict)
+    stale_lock: str | None = None  # the reason of a dead session's lock
     done: str = ""
     idle_days: float | None = None
 
@@ -264,7 +380,7 @@ def judge(repo: Path, rec: dict, cfg: dict, cwds: list[str], requests: set[str] 
 
     if "locked" in rec:
         if claude_lock_is_dead(rec["locked"]):
-            v.stale_lock = True
+            v.stale_lock = rec["locked"]
         else:
             keep("locked" + (f": {rec['locked']}" if rec["locked"] else ""))
 
@@ -286,35 +402,20 @@ def judge(repo: Path, rec: dict, cfg: dict, cwds: list[str], requests: set[str] 
     elif v.branch in requests:
         keep("open merge request")
 
-    st = git(wt, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching")
-    if st.returncode != 0:
+    read = read_changes(wt)
+    if read is None:
         keep("git status failed")
     else:
-        fields = st.stdout.split("\0")
-        changes, ignored, i = 0, [], 0
-        while i < len(fields):
-            entry = fields[i]
-            i += 1
-            if not entry:
-                continue
-            code, path = entry[:2], entry[3:]
-            if code[0] in "RC":
-                i += 1  # a rename or copy carries its source path next
-            if code == "!!":
-                ignored.append(path)
-            else:
-                changes += 1
+        changes, ignored = read
         if changes:
             keep(f"{changes} uncommitted or untracked path(s)")
-        v.to_archive = [p for p in ignored if not discardable(p, cfg["discard"])]
-        if v.to_archive:
-            try:
-                size = sum(tree_size(wt / p) for p in v.to_archive)
-            except OSError:
-                keep("cannot measure ignored files to archive")
-            else:
-                if size > cfg["archive_max_mb"] * 1024 * 1024:
-                    keep(f"ignored files to keep are {size // (1024 * 1024)} MB, over the archive cap")
+        try:
+            v.to_archive = files_to_archive(wt, ignored, cfg["discard"])
+        except OSError:
+            keep("cannot measure ignored files to archive")
+        size = sum(n for n, _ in v.to_archive.values())
+        if size > cfg["archive_max_mb"] * 1024 * 1024:
+            keep(f"ignored files to keep are {size // (1024 * 1024)} MB, over the archive cap")
 
     for marker in cfg["keep_markers"]:
         if (wt / marker).exists():
@@ -365,9 +466,13 @@ def archive(v: Verdict) -> Path:
     dest.mkdir(mode=0o700, parents=True, exist_ok=True)
     out = dest / f"{v.worktree.name}-{time.strftime('%Y%m%dT%H%M%S')}.tar.gz"
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as f, tarfile.open(fileobj=f, mode="w:gz", dereference=False) as tar:
-        for rel in v.to_archive:
-            tar.add(v.worktree / rel.rstrip("/"), arcname=rel.rstrip("/"), recursive=True)
+    try:
+        with os.fdopen(fd, "wb") as f, tarfile.open(fileobj=f, mode="w:gz", dereference=False) as tar:
+            for rel in v.to_archive:
+                tar.add(v.worktree / rel, arcname=rel, recursive=False)
+    except (OSError, tarfile.TarError):
+        out.unlink(missing_ok=True)
+        raise
     return out
 
 
@@ -416,6 +521,7 @@ def sweep(cfg: dict, apply: bool, args, record, out: dict) -> None:
     lines, problems = out["lines"], out["problems"]
     cwds = live_cwds()
     verdicts: list[Verdict] = []
+    judged_with: dict[Path, tuple[set[str] | None, str | None]] = {}
     with_worktrees = forge_down = 0
     for repo in find_repos(cfg["roots"], cfg["scan_depth"]):
         try:
@@ -435,6 +541,7 @@ def sweep(cfg: dict, apply: bool, args, record, out: dict) -> None:
         if requests is None:
             forge_down += 1
             problems.append(f"cannot list open requests in {repo}; kept its worktrees")
+        judged_with[repo] = (requests, default)
         for rec in recs:
             try:
                 verdicts.append(judge(repo, rec, cfg, cwds, requests, default))
@@ -444,6 +551,7 @@ def sweep(cfg: dict, apply: bool, args, record, out: dict) -> None:
                 v = Verdict(repo, Path(rec.get("worktree", "?")), "?")
                 v.keep(f"error while judging: {e}")
                 verdicts.append(v)
+                problems.append(f"error while judging {v.worktree}: {e}")
     out["verdicts"] = verdicts
     out["forge_down"] = with_worktrees > 0 and forge_down == with_worktrees
 
@@ -454,16 +562,20 @@ def sweep(cfg: dict, apply: bool, args, record, out: dict) -> None:
             lines.append(f"keep    {v.worktree}  [{v.branch}]  " + "; ".join(v.reasons))
             continue
         if not apply:
-            extra = f", archive {len(v.to_archive)} ignored path(s)" if v.to_archive else ""
+            extra = f", archive {len(v.to_archive)} ignored file(s)" if v.to_archive else ""
             lines.append(f"remove  {v.worktree}  [{v.branch}]  {v.done}, idle {v.idle_days}d{extra}")
             continue
         if out["removed"] >= cfg["max_removals"]:
             lines.append(f"later   {v.worktree}  [{v.branch}]  over this run's cap of {cfg['max_removals']}")
             continue
+        judge_again(v, cfg, *judged_with[v.repo], problems)
+        if not v.remove:
+            lines.append(f"keep    {v.worktree}  [{v.branch}]  changed since it was judged: " + "; ".join(v.reasons))
+            continue
         # A stop request waits for the removal in hand, then ends the run.
         _stop["critical"] = True
         try:
-            remove_one(v, record, out)
+            remove_one(v, cfg, record, out)
         finally:
             _stop["critical"] = False
         if _stop["requested"]:
@@ -474,22 +586,60 @@ def sweep(cfg: dict, apply: bool, args, record, out: dict) -> None:
         for repo in sorted(gone):
             p = git(repo, "worktree", "prune", "-v")
             record(event="pruned", repo=repo, entries=p.stderr.strip().splitlines(), ok=p.returncode == 0)
+            if p.returncode != 0:
+                problems.append(f"git worktree prune failed in {repo}: {p.stderr.strip()[:200]}")
 
 
-def remove_one(v: Verdict, record, out: dict) -> None:
+def current_record(v: Verdict) -> dict | None:
+    return next((r for r in list_worktrees(v.repo) if r.get("worktree") == str(v.worktree)), None)
+
+
+def judge_again(v: Verdict, cfg: dict, requests: set[str] | None, default: str | None, problems: list[str]) -> None:
+    """Replace a verdict with one made now. The first may be minutes old, and
+    git removes a worktree with a process or a new ignored file in it."""
+    try:
+        rec = current_record(v)
+        if rec is None:
+            v.keep("no longer a worktree of its repository")
+        else:
+            vars(v).update(vars(judge(v.repo, rec, cfg, live_cwds(), requests, default)))
+    except Stopped:
+        raise
+    except Exception as e:  # any surprise keeps the worktree
+        v.keep(f"error while judging: {e}")
+        problems.append(f"error while judging {v.worktree} again: {e}")
+
+
+def remove_one(v: Verdict, cfg: dict, record, out: dict) -> None:
     lines = out["lines"]
     saved = None
+
+    def keep(why: str, problem: bool = True) -> None:
+        v.keep(why)
+        lines.append(f"keep    {v.worktree}  [{v.branch}]  {why}")
+        if problem:
+            out["problems"].append(f"{v.worktree}: {why}")
+
     if v.to_archive:
         try:
             saved = archive(v)
-        except OSError as e:
-            lines.append(f"keep    {v.worktree}  [{v.branch}]  archiving failed: {e}")
-            return
-    if v.stale_lock:
+        except (OSError, tarfile.TarError) as e:
+            return keep(f"archiving failed: {e}")
+    # The archive must hold what the removal deletes, and the lock released
+    # must be the one judged dead.
+    try:
+        read, rec = read_changes(v.worktree), current_record(v)
+        same = read is not None and files_to_archive(v.worktree, read[1], cfg["discard"]) == v.to_archive
+    except (OSError, Refuse) as e:
+        return keep(f"cannot check it once more: {e}")
+    if not same or rec is None or rec.get("locked") != v.stale_lock:
+        if saved:
+            saved.unlink(missing_ok=True)  # the worktree still has the files
+        return keep("its ignored files or its lock changed during the removal", problem=False)
+    if v.stale_lock is not None:
         u = git(v.repo, "worktree", "unlock", str(v.worktree))
         if u.returncode != 0:
-            lines.append(f"keep    {v.worktree}  [{v.branch}]  unlock failed: {u.stderr.strip()}")
-            return
+            return keep(f"unlock failed: {u.stderr.strip()}")
     r = git(v.repo, "worktree", "remove", str(v.worktree))
     ok = r.returncode == 0
     out["removed" if ok else "refused"] += 1
@@ -522,9 +672,23 @@ def main() -> int:
     ap.add_argument("--launchd", action="store_true",
                     help="the scheduled run: skip when a run completed within min_interval_hours, "
                          "defer quietly while the forge is unreachable, print nothing")
+    config = ap.add_mutually_exclusive_group()
+    config.add_argument("--show-mode", action="store_true", help="print the config's mode and exit")
+    config.add_argument("--set-mode", choices=("report", "apply"), help="set the config's mode and exit")
+    config.add_argument("--set-roots", nargs="+", metavar="DIR",
+                        help="set the config's roots, back in report mode, and exit; writes a config where there is none")
     args = ap.parse_args()
 
+    if args.set_roots:
+        set_roots(args.config, args.set_roots)
+        return 0
+    if args.set_mode:
+        edit_config(args.config, {"mode": args.set_mode})
+        return 0
     cfg = load_config(args.config)
+    if args.show_mode:
+        print(cfg["mode"])
+        return 0
     apply = args.apply or cfg["mode"] == "apply"
     if not cfg["roots"]:
         print(f"worktree-sweep: no roots in {args.config}", file=sys.stderr)
@@ -557,7 +721,8 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, _on_term)
     header = f"worktree-sweep {'apply' if apply else 'report'} {time.strftime('%Y-%m-%d %H:%M')}"
-    out = {"lines": [header], "problems": [], "verdicts": [], "removed": 0, "refused": 0, "forge_down": False}
+    out = {"lines": [header], "problems": [], "verdicts": [], "removed": 0, "refused": 0,
+           "forge_down": None}  # None until every repository was asked
     outcome = None
     try:
         sweep(cfg, apply, args, record, out)
@@ -571,8 +736,15 @@ def main() -> int:
 
     problems, verdicts, removed, refused = out["problems"], out["verdicts"], out["removed"], out["refused"]
     now = time.time()
+    # When the outage began, for a job that has never completed a run. A run
+    # that ended before it knew carries it on; one the forge answered clears it.
+    down_since = None
+    if out["forge_down"]:
+        down_since = prior.get("forge_down_since") or now
+    elif out["forge_down"] is None:
+        down_since = prior.get("forge_down_since")
     if outcome is None and out["forge_down"] and args.launchd:
-        stale = hours_since(prior.get("completed_at"))
+        stale = hours_since(prior.get("completed_at") or down_since)
         if stale is None or stale < cfg["escalate_hours"]:
             outcome = "deferred"
             out["lines"].append("deferred: the forge did not answer for any repository; the next slot tries again")
@@ -597,6 +769,7 @@ def main() -> int:
         "mode": "apply" if apply else "report",
         "run_at": now,
         "completed_at": now if completed else prior.get("completed_at"),
+        "forge_down_since": down_since,
         "worktrees": len(verdicts), "kept": keep_n, "removed": removed, "refused": refused,
         "problems": problems,
     }
