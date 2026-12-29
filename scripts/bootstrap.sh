@@ -17,7 +17,8 @@
 # 2. stow the packages for this OS and these roles (--dry-run simulates it)
 # 3. write the roles and link their mise tools (scripts/roles.sh)
 # 4. brew bundle --global, then mise install, then lefthook's git hooks
-# 5. scripts/installers.sh and scripts/post-stow.sh
+# 5. scripts/installers.sh, Claude Code's status line (built here with cargo)
+#    and scripts/post-stow.sh
 # 6. herdr's setup, then each chosen role's (agents: atuin, and Pi off macOS)
 #
 # Homebrew another account owns, as on a machine whose admin account keeps it
@@ -322,6 +323,17 @@ fi
 # --- 5. CLI installers and the git platform config.
 step "CLI installers"
 run "$SCRIPTS/installers.sh" || warn "an installer failed: see above"
+
+# settings.json runs it from ~/.cargo/bin, whatever cargo's own home is. Cargo
+# rebuilds only what changed, so a pull that leaves the crate alone costs
+# nothing here.
+step "tally: Claude Code's status line and the usage charts"
+if (( dry )) || command -v cargo >/dev/null 2>&1; then
+  run cargo install --quiet --locked --root "$HOME/.cargo" --path "$SCRIPTS/tally" ||
+    warn "tally didn't build: see above. Any earlier build stays in place."
+else
+  warn "cargo not found: Claude Code has no status line until the rust role is on (scripts/roles.sh), then run this again"
+fi
 
 step "Git platform config"
 run "$SCRIPTS/post-stow.sh"

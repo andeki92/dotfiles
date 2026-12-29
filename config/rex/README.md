@@ -1,11 +1,16 @@
 # rex — terminal multiplexer
 
 [Rex](https://www.superlogical.com/rex/docs) reads one Lua file,
-`~/.config/rex/init.lua`. Here it only loads `~/.config/rex/rex-acp.lua`,
-which [rex-acp](https://gitlab.com/bache-klever/rex-acp) writes and keeps up to
-date: new work on `cmd+b`, the agent's questions in the command palette, and
-the key bindings. Everything about them lives in rex-acp's README, under "Set
-up Rex"; change them there, not here.
+`~/.config/rex/init.lua`. Here it does two things:
+
+- It loads `~/.config/rex/rex-acp.lua`, which
+  [rex-acp](https://gitlab.com/bache-klever/rex-acp) writes and keeps up to
+  date: new work on `cmd+b`, the agent's questions in the command palette, and
+  `cmd+r` to reload. Everything about them lives in rex-acp's README, under
+  "Set up Rex"; change them there, not here.
+- `cmd+u` opens [tally](../../scripts/tally/README.md#charts), what agents'
+  work went to as charts, in a floating pane over the tab, and closes it again.
+  It is also "Tally" in the command palette.
 
 The server keeps its own state (`logs/`, `.claude/`) beside init.lua in
 `~/.config/rex/`, so this package links the file, never the folder.
