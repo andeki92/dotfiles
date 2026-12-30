@@ -8,6 +8,7 @@ use jiff::civil::Date;
 use super::burnup::Window;
 use super::canvas::{MOST, Rgb};
 use super::charts::{self, Along, Mark, Show};
+use super::counts::In;
 use super::screen::{
     AMBER, BLUE, FAINT, GREEN, GREY, ORANGE, PINK, Rect, Screen, TEAL, TEXT, TRACK, VIOLET, bold,
     fg,
@@ -15,9 +16,9 @@ use super::screen::{
 use super::{App, Group, Hit, View};
 use crate::history::{self, Source};
 use crate::limits;
+use crate::report::Issue;
 use crate::report::scan::Outcome;
 use crate::report::trend::{self, By, Metric, Of, Period, Series, rise};
-use crate::report::{Issue, issues, wastes};
 
 /// Told apart at a glance; orange and red are kept for what needs a look.
 const COLOURS: [Rgb; 6] = [BLUE, VIOLET, TEAL, GREEN, AMBER, PINK];
@@ -105,6 +106,15 @@ impl<'a> Shown<'a> {
     fn over(&self, values: &[Option<f64>]) -> Vec<Option<f64>> {
         let each = values.iter().zip(&self.whole);
         each.map(|(v, whole)| v.filter(|_| *whole)).collect()
+    }
+
+    /// What there is to count, for `app.counts`.
+    fn of<'b>(&'b self, app: &'b App) -> In<'b> {
+        In {
+            days: &app.days,
+            periods: self.periods,
+            project: app.project.as_deref(),
+        }
     }
 
     fn now(&self) -> &Period {
@@ -280,7 +290,7 @@ fn title(sc: &mut Screen, x: usize, y: usize, text: &str, note: &str) {
 fn overview(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
     let project = app.project.clone();
     let project = project.as_deref();
-    let of = |of| trend::series(&app.days, shown.periods, of, project);
+    let of = |of| app.counts.series(shown.of(app), of);
     let n = shown.periods.len();
     let (all, who, projects) = (of(Of::All), of(Of::Who), of(Of::Project));
     let missed = |outcome| {
@@ -292,10 +302,11 @@ fn overview(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
         let points = all.first().map(|s| &s.points);
         (0..n).map(|i| points.and_then(|p| p[i].get(m))).collect()
     };
-    let issue: Vec<Option<f64>> = trend::issue_cost(&app.days, shown.periods, project)
-        .iter()
-        .map(|s| (s.count > 0).then_some(s.median))
-        .collect();
+    let issue: Vec<Option<f64>> =
+        trend::issue_cost(&app.counts.issues(shown.of(app)), shown.periods)
+            .iter()
+            .map(|s| (s.count > 0).then_some(s.median))
+            .collect();
     let tiles: [(&str, Vec<Option<f64>>, Show, bool); 5] = [
         ("cost", of_all(Metric::Cost), usd, true),
         ("median issue", issue, usd, true),
@@ -497,15 +508,15 @@ fn trends(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
     } else {
         measure(metric)
     };
-    let project = app.project.as_deref();
-    let mut all = trend::series(&app.days, shown.periods, of, project);
+    let each = app.counts.series(shown.of(app), of);
+    let mut every = Vec::new();
     if !wasted {
-        let mut every = trend::series(&app.days, shown.periods, Of::All, project);
+        every.clone_from(&app.counts.series(shown.of(app), Of::All));
         for s in &mut every {
             s.name = "everything".into();
         }
-        all.splice(0..0, every);
     }
+    let all: Vec<&Series> = every.iter().chain(each.iter()).collect();
     app.rows = all.len();
     if let Some(at) = app
         .chosen
@@ -542,9 +553,7 @@ fn trends(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
     let room = body.h - notes - 3;
     let tall = (room / 2).max(room.saturating_sub(all.len() + 1));
     if wasted {
-        let now = shown.now();
-        let days = crate::report::between(&app.days, &now.from, &now.through);
-        let each = wastes(days, app.outcome, project);
+        let each = app.counts.wastes(shown.of(app), app.outcome, shown.now());
         let named = |w: &&crate::report::Waste| waste_name(&w.what, &w.why) == chosen.name;
         for (i, line) in wrap(&chosen.name, body.w, 2).iter().enumerate() {
             sc.put(body.x, body.y + 1 + i, fg(ORANGE), line);
@@ -712,8 +721,7 @@ fn wrap(text: &str, width: usize, most: usize) -> Vec<String> {
 /// What each issue cost, as a dot where it ended, over the list of those that
 /// ended in the cursor's period.
 fn costs(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
-    let project = app.project.as_deref();
-    let every = issues(&app.days, project);
+    let every = app.counts.issues(shown.of(app));
     let place = |i: &Issue| {
         let at = shown
             .periods
@@ -729,7 +737,7 @@ fn costs(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
         ))
     };
     let mut names: BTreeMap<&str, f64> = BTreeMap::new();
-    for i in &every {
+    for i in every.iter() {
         *names.entry(&i.project).or_default() += i.value.total();
     }
     let mut names: Vec<(&str, f64)> = names.into_iter().collect();
@@ -748,7 +756,7 @@ fn costs(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
     app.rows = list.len();
     app.row = app.row.min(list.len().saturating_sub(1));
 
-    let spread = trend::issue_cost(&app.days, shown.periods, project);
+    let spread = trend::issue_cost(&every, shown.periods);
     let now = spread[shown.cursor];
     title(
         sc,
@@ -1168,10 +1176,11 @@ mod tests {
     #[test]
     fn a_long_project_gives_way_to_the_number_of_its_issue() {
         let mut app = app();
-        for w in app.all.iter_mut().flat_map(|d| &mut d.work) {
+        let mut days = app.all.clone();
+        for w in days.iter_mut().flat_map(|d| &mut d.work) {
             w.project = "a-project-with-a-long-name".into();
         }
-        app.days = app.all.clone();
+        app.fill(days);
         app.go(View::Issues);
         let text = draw(&mut app, LEAST.0, LEAST.1, None).text();
         let row = text
@@ -1189,8 +1198,7 @@ mod tests {
     fn it_opens_on_the_last_week_that_is_over_also_after_the_first_reading() {
         let mut app = App::new(Vec::new(), Vec::new(), TimeZone::UTC, NOW);
         shot(&mut app);
-        let days = demo::days(NOW, &TimeZone::UTC);
-        (app.all, app.days) = (days.clone(), days);
+        app.fill(demo::days(NOW, &TimeZone::UTC));
         assert!(shot(&mut app).contains("2026-12-07 to 2026-12-13"));
     }
 
@@ -1236,6 +1244,25 @@ mod tests {
         let limits = press(&mut app, "5");
         assert_eq!(limits, press(&mut app, "s"));
         assert_eq!(press(&mut app, "2s"), both);
+    }
+
+    #[test]
+    fn new_days_are_counted_anew() {
+        let mut app = app();
+        for view in "1234".chars() {
+            let had = press(&mut app, &view.to_string());
+            let mut days = app.all.clone();
+            for d in &mut days {
+                for w in &mut d.work {
+                    w.usd *= 3.0;
+                }
+                for m in &mut d.misses {
+                    m.count *= 3;
+                }
+            }
+            app.fill(days);
+            assert_ne!(shot(&mut app), had, "view {view}");
+        }
     }
 
     #[test]

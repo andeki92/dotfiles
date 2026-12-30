@@ -6,6 +6,7 @@
 pub mod burnup;
 pub mod canvas;
 pub mod charts;
+pub mod counts;
 pub mod demo;
 pub mod screen;
 pub mod term;
@@ -22,6 +23,7 @@ use crate::history::{self, Day, Source};
 use crate::limits::Sample;
 use crate::report::scan::Outcome;
 use crate::report::trend::{By, Metric};
+use counts::Counts;
 use screen::{Held, Rect};
 use term::{Key, Term};
 
@@ -62,9 +64,11 @@ pub enum Hit {
 }
 
 pub struct App {
-    /// The days, and those with only the work looked at.
-    pub all: Vec<Day>,
-    pub days: Vec<Day>,
+    /// The days, and those with only the work looked at. Both are changed by
+    /// `fill` alone, since `counts` are of them.
+    all: Vec<Day>,
+    days: Vec<Day>,
+    counts: Counts,
     pub source: Option<Source>,
     pub samples: Vec<Sample>,
     pub tz: TimeZone,
@@ -99,6 +103,7 @@ impl App {
         Self {
             days: days.clone(),
             all: days,
+            counts: Counts::default(),
             source: None,
             samples,
             tz,
@@ -129,6 +134,7 @@ impl App {
             None => days.clone(),
         };
         self.all = days;
+        self.counts = Counts::default();
     }
 
     pub fn today(&self) -> Date {
@@ -324,20 +330,27 @@ pub fn run(
     let mut drawn = None;
     loop {
         let (cols, rows, cell) = term.size();
-        // A new size may have cleared what the terminal held.
+        // A new size may have cleared what the terminal held, and a refresh
+        // is to put right whatever else did.
+        let mut out = String::new();
         if drawn != Some((cols, rows, cell)) {
-            term::print(&screen::delete_all());
-            term::print("\x1b[2J");
+            out = screen::delete_all() + "\x1b[2J";
             held = Held::default();
         }
         let screen = views::draw(&mut app, cols, rows, cell.filter(|_| pictures));
-        term::print(&held.show(&screen));
-        drawn = Some((cols, rows, cell));
+        out.push_str(&held.show(&screen));
+        // Of a frame cut short nobody knows what arrived: all of it goes out
+        // again.
+        drawn = term::print(&out).then_some((cols, rows, cell));
         loop {
             let Some(keys) = term.keys(Duration::from_millis(200)) else {
                 return Ok(());
             };
-            let again = keys.contains(&Key::Char('r')) || read.elapsed() > EVERY;
+            let refresh = keys.contains(&Key::Char('r'));
+            if refresh {
+                drawn = None;
+            }
+            let again = refresh || read.elapsed() > EVERY;
             if again && !app.reading {
                 start(&mut app);
                 read = Instant::now();

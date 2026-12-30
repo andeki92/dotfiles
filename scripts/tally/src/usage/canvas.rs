@@ -1,9 +1,9 @@
-//! Pictures: an RGBA canvas with anti-aliased lines and fills, sent with the
-//! Kitty graphics protocol and placed by Unicode placeholders. A placeholder
+//! Pictures: a canvas of anti-aliased lines and fills, painted as RGBA, sent
+//! with the Kitty graphics protocol and placed by Unicode placeholders. A placeholder
 //! is a character, so a picture sits among text and moves with it. First
 //! drawn for rex-acp, whose charts these are.
 
-use std::hash::{Hash, Hasher};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// What a placeholder cell is.
 const PLACEHOLDER: char = '\u{10EEEE}';
@@ -31,16 +31,205 @@ pub fn supported() -> bool {
         .is_ok_and(|p| matches!(p.to_lowercase().as_str(), "rex" | "ghostty" | "kitty"))
 }
 
+/// One shape on a canvas.
+#[derive(Clone, Debug)]
+enum Shape {
+    Block {
+        from: Point,
+        to: Point,
+        r: f64,
+        rgb: Rgb,
+        a: f64,
+    },
+    Stroke {
+        segments: Vec<(Point, Point)>,
+        pen: Pen,
+    },
+    Area {
+        points: Vec<Point>,
+        base: f64,
+        rgb: Rgb,
+        a: f64,
+    },
+}
+
+/// A drawing, kept as its shapes: whether it changed is known without
+/// painting it, and painting is most of the work.
+#[derive(Clone, Debug)]
+pub struct Canvas {
+    pub w: usize,
+    pub h: usize,
+    shapes: Vec<Shape>,
+}
+
+impl Canvas {
+    pub fn new(w: usize, h: usize) -> Self {
+        Self {
+            w,
+            h,
+            shapes: Vec::new(),
+        }
+    }
+
+    /// Fills the rectangle from (x0, y0) to (x1, y1), its edges anti-aliased.
+    pub fn rect(&mut self, from: Point, to: Point, rgb: Rgb, a: f64) {
+        self.block(from, to, 0.0, rgb, a);
+    }
+
+    /// The same with its top corners rounded by `r`.
+    pub fn block(&mut self, from: Point, to: Point, r: f64, rgb: Rgb, a: f64) {
+        self.shapes.push(Shape::Block {
+            from,
+            to,
+            r,
+            rgb,
+            a,
+        });
+    }
+
+    /// Strokes the segments with round ends, as one shape, so where they meet
+    /// isn't painted twice.
+    pub fn stroke(&mut self, segments: Vec<(Point, Point)>, pen: Pen) {
+        self.shapes.push(Shape::Stroke { segments, pen });
+    }
+
+    /// A line through `points`.
+    pub fn line(&mut self, points: &[Point], pen: Pen) {
+        let segments: Vec<_> = match points {
+            [] => return,
+            [p] => vec![(*p, *p)],
+            _ => points.windows(2).map(|p| (p[0], p[1])).collect(),
+        };
+        self.stroke(segments, pen);
+    }
+
+    pub fn dot(&mut self, at: Point, width: f64, rgb: Rgb, a: f64) {
+        self.stroke(vec![(at, at)], Pen { width, rgb, a });
+    }
+
+    /// A dashed line from `p0` to `p1`: `dash` on, `gap` off.
+    pub fn dashed(&mut self, p0: Point, p1: Point, (dash, gap): (f64, f64), pen: Pen) {
+        let len = (p1.0 - p0.0).hypot(p1.1 - p0.1);
+        if len <= 0.0 || dash + gap <= 0.0 {
+            return;
+        }
+        let at = |d: f64| {
+            (
+                p0.0 + (p1.0 - p0.0) * d / len,
+                p0.1 + (p1.1 - p0.1) * d / len,
+            )
+        };
+        let mut segments = Vec::new();
+        let mut d = 0.0;
+        while d < len {
+            segments.push((at(d), at((d + dash).min(len))));
+            d += dash + gap;
+        }
+        self.stroke(segments, pen);
+    }
+
+    /// Fills from the line through `points` (left to right) down to `base`.
+    pub fn area(&mut self, points: &[Point], base: f64, rgb: Rgb, a: f64) {
+        self.shapes.push(Shape::Area {
+            points: points.to_vec(),
+            base,
+            rgb,
+            a,
+        });
+    }
+
+    /// A pill from `x0` to `x1` with its middle at `y`.
+    pub fn pill(&mut self, (x0, x1): (f64, f64), y: f64, thick: f64, rgb: Rgb, a: f64) {
+        let half = thick / 2.0;
+        let (l, r) = (x0 + half, (x1 - half).max(x0 + half));
+        let pen = Pen {
+            width: thick,
+            rgb,
+            a,
+        };
+        self.stroke(vec![((l, y), (r, y))], pen);
+    }
+
+    /// The same for two canvases that paint the same shapes.
+    pub fn digest(&self) -> u64 {
+        fn numbers(h: &mut DefaultHasher, all: &[f64]) {
+            for v in all {
+                v.to_bits().hash(h);
+            }
+        }
+        let mut h = DefaultHasher::new();
+        (self.w, self.h, self.shapes.len()).hash(&mut h);
+        for shape in &self.shapes {
+            std::mem::discriminant(shape).hash(&mut h);
+            match shape {
+                Shape::Block {
+                    from,
+                    to,
+                    r,
+                    rgb,
+                    a,
+                } => {
+                    rgb.hash(&mut h);
+                    numbers(&mut h, &[from.0, from.1, to.0, to.1, *r, *a]);
+                }
+                Shape::Stroke { segments, pen } => {
+                    (segments.len(), pen.rgb).hash(&mut h);
+                    numbers(&mut h, &[pen.width, pen.a]);
+                    for (p, q) in segments {
+                        numbers(&mut h, &[p.0, p.1, q.0, q.1]);
+                    }
+                }
+                Shape::Area {
+                    points,
+                    base,
+                    rgb,
+                    a,
+                } => {
+                    (points.len(), rgb).hash(&mut h);
+                    numbers(&mut h, &[*base, *a]);
+                    for p in points {
+                        numbers(&mut h, &[p.0, p.1]);
+                    }
+                }
+            }
+        }
+        h.finish()
+    }
+
+    pub fn paint(&self) -> Pixels {
+        let mut px = Pixels::new(self.w, self.h);
+        for shape in &self.shapes {
+            match shape {
+                Shape::Block {
+                    from,
+                    to,
+                    r,
+                    rgb,
+                    a,
+                } => px.block(*from, *to, *r, *rgb, *a),
+                Shape::Stroke { segments, pen } => px.stroke(segments, *pen),
+                Shape::Area {
+                    points,
+                    base,
+                    rgb,
+                    a,
+                } => px.area(points, *base, *rgb, *a),
+            }
+        }
+        px
+    }
+}
+
 /// Pixels, straight (not premultiplied) RGBA, row by row from the top.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Canvas {
+pub struct Pixels {
     pub w: usize,
     pub h: usize,
     pub px: Vec<u8>,
 }
 
-impl Canvas {
-    pub fn new(w: usize, h: usize) -> Self {
+impl Pixels {
+    fn new(w: usize, h: usize) -> Self {
         Self {
             w,
             h,
@@ -54,12 +243,17 @@ impl Canvas {
     }
 
     /// Paints `rgb` over the pixel at (x, y) with opacity `a`.
-    pub fn blend(&mut self, x: i64, y: i64, rgb: Rgb, a: f64) {
+    fn blend(&mut self, x: i64, y: i64, rgb: Rgb, a: f64) {
         if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h || a <= 0.0 {
             return;
         }
         let a = a.min(1.0);
         let i = (y as usize * self.w + x as usize) * 4;
+        // Most pixels are painted once or painted over whole: nothing to mix.
+        if a >= 1.0 || self.px[i + 3] == 0 {
+            self.px[i..i + 4].copy_from_slice(&[rgb.0, rgb.1, rgb.2, (a * 255.0).round() as u8]);
+            return;
+        }
         let below = f64::from(self.px[i + 3]) / 255.0;
         let out = a + below * (1.0 - a);
         for (k, c) in [rgb.0, rgb.1, rgb.2].into_iter().enumerate() {
@@ -69,13 +263,9 @@ impl Canvas {
         self.px[i + 3] = (out * 255.0).round() as u8;
     }
 
-    /// Fills the rectangle from (x0, y0) to (x1, y1), its edges anti-aliased.
-    pub fn rect(&mut self, (x0, y0): Point, (x1, y1): Point, rgb: Rgb, a: f64) {
-        self.block((x0, y0), (x1, y1), 0.0, rgb, a);
-    }
-
-    /// The same with its top corners rounded by `r`.
-    pub fn block(&mut self, (x0, y0): Point, (x1, y1): Point, r: f64, rgb: Rgb, a: f64) {
+    /// Fills the rectangle from (x0, y0) to (x1, y1), its edges anti-aliased
+    /// and its top corners rounded by `r`.
+    fn block(&mut self, (x0, y0): Point, (x1, y1): Point, r: f64, rgb: Rgb, a: f64) {
         let r = r.min((x1 - x0) / 2.0).min(y1 - y0).max(0.0);
         let (left, right, top) = (x0, x1, y0);
         let (x0, x1) = (x0.max(0.0), x1.min(self.w as f64));
@@ -103,7 +293,7 @@ impl Canvas {
 
     /// Strokes the segments with round ends, as one shape, so where they meet
     /// isn't painted twice.
-    pub fn stroke(&mut self, segments: &[(Point, Point)], pen: Pen) {
+    fn stroke(&mut self, segments: &[(Point, Point)], pen: Pen) {
         let half = pen.width / 2.0;
         let pad = half + 1.0;
         let ends = || segments.iter().flat_map(|s| [s.0, s.1]);
@@ -148,43 +338,8 @@ impl Canvas {
         }
     }
 
-    /// A line through `points`.
-    pub fn line(&mut self, points: &[Point], pen: Pen) {
-        let segments: Vec<_> = match points {
-            [] => return,
-            [p] => vec![(*p, *p)],
-            _ => points.windows(2).map(|p| (p[0], p[1])).collect(),
-        };
-        self.stroke(&segments, pen);
-    }
-
-    pub fn dot(&mut self, at: Point, width: f64, rgb: Rgb, a: f64) {
-        self.stroke(&[(at, at)], Pen { width, rgb, a });
-    }
-
-    /// A dashed line from `p0` to `p1`: `dash` on, `gap` off.
-    pub fn dashed(&mut self, p0: Point, p1: Point, (dash, gap): (f64, f64), pen: Pen) {
-        let len = (p1.0 - p0.0).hypot(p1.1 - p0.1);
-        if len <= 0.0 || dash + gap <= 0.0 {
-            return;
-        }
-        let at = |d: f64| {
-            (
-                p0.0 + (p1.0 - p0.0) * d / len,
-                p0.1 + (p1.1 - p0.1) * d / len,
-            )
-        };
-        let mut segments = Vec::new();
-        let mut d = 0.0;
-        while d < len {
-            segments.push((at(d), at((d + dash).min(len))));
-            d += dash + gap;
-        }
-        self.stroke(&segments, pen);
-    }
-
     /// Fills from the line through `points` (left to right) down to `base`.
-    pub fn area(&mut self, points: &[Point], base: f64, rgb: Rgb, a: f64) {
+    fn area(&mut self, points: &[Point], base: f64, rgb: Rgb, a: f64) {
         let (Some(first), Some(last)) = (points.first(), points.last()) else {
             return;
         };
@@ -192,27 +347,9 @@ impl Canvas {
             let (l, r) = ((x as f64).max(first.0), (x as f64 + 1.0).min(last.0));
             if r > l {
                 let top = interpolate(points, (l + r) / 2.0);
-                self.rect((l, top), (r, base), rgb, a);
+                self.block((l, top), (r, base), 0.0, rgb, a);
             }
         }
-    }
-
-    /// A pill from `x0` to `x1` with its middle at `y`.
-    pub fn pill(&mut self, (x0, x1): (f64, f64), y: f64, thick: f64, rgb: Rgb, a: f64) {
-        let half = thick / 2.0;
-        let (l, r) = (x0 + half, (x1 - half).max(x0 + half));
-        let pen = Pen {
-            width: thick,
-            rgb,
-            a,
-        };
-        self.stroke(&[((l, y), (r, y))], pen);
-    }
-
-    pub fn digest(&self) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.w, self.h, &self.px).hash(&mut h);
-        h.finish()
     }
 }
 
@@ -232,17 +369,17 @@ pub fn interpolate(points: &[Point], x: f64) -> f64 {
     }
 }
 
-/// The escapes that send `canvas` as image `id`, to fill `cols` by `rows`
+/// The escapes that send `px` as image `id`, to fill `cols` by `rows`
 /// cells wherever its placeholders are. Compressed, since a drawing of flat
-/// colours shrinks some fiftyfold and is sent again at each key.
-pub fn transmit(id: u8, canvas: &Canvas, cols: usize, rows: usize) -> String {
-    let data = base64(&miniz_oxide::deflate::compress_to_vec_zlib(&canvas.px, 3));
+/// colours shrinks some fiftyfold and is sent again whenever it changes.
+pub fn transmit(id: u8, px: &Pixels, cols: usize, rows: usize) -> String {
+    let data = base64(&miniz_oxide::deflate::compress_to_vec_zlib(&px.px, 3));
     let mut out = String::new();
     let chunks: Vec<&[u8]> = data.as_bytes().chunks(4096).collect();
     for (n, chunk) in chunks.iter().enumerate() {
         let more = u8::from(n + 1 < chunks.len());
         let head = if n == 0 {
-            let (w, h) = (canvas.w, canvas.h);
+            let (w, h) = (px.w, px.h);
             format!("a=T,U=1,f=32,o=z,s={w},v={h},i={id},c={cols},r={rows},q=2,m={more}")
         } else {
             format!("m={more}")
@@ -351,6 +488,7 @@ mod tests {
             a: 1.0,
         };
         c.line(&[(0.0, 5.0), (20.0, 5.0)], pen);
+        let c = c.paint();
         assert_eq!((c.pixel(10, 4)[3], c.pixel(10, 5)[3]), (255, 255));
         assert_eq!(c.pixel(10, 1)[3], 0);
     }
@@ -359,6 +497,7 @@ mod tests {
     fn an_area_fills_under_its_line_only() {
         let mut c = Canvas::new(10, 10);
         c.area(&[(0.0, 8.0), (10.0, 2.0)], 10.0, WHITE, 1.0);
+        let c = c.paint();
         assert_eq!(c.pixel(9, 9)[3], 255);
         assert_eq!(c.pixel(1, 3)[3], 0);
         // At x 5.5 the line is at y 4.7: the pixel from 4 to 5 is 30% under it.
@@ -369,16 +508,38 @@ mod tests {
     fn a_block_has_round_shoulders_and_square_feet() {
         let mut c = Canvas::new(20, 20);
         c.block((0.0, 0.0), (20.0, 20.0), 6.0, WHITE, 1.0);
+        let c = c.paint();
         assert_eq!(c.pixel(0, 0)[3], 0);
         assert_eq!((c.pixel(10, 0)[3], c.pixel(0, 19)[3]), (255, 255));
     }
 
     #[test]
     fn blending_mixes_colour_by_opacity() {
-        let mut c = Canvas::new(1, 1);
+        let mut c = Pixels::new(1, 1);
         c.blend(0, 0, (0, 0, 0), 1.0);
         c.blend(0, 0, (200, 100, 0), 0.5);
         assert_eq!(c.pixel(0, 0), [100, 50, 0, 255]);
+    }
+
+    #[test]
+    fn a_canvas_tells_a_change_without_being_painted() {
+        let pen = Pen {
+            width: 2.0,
+            rgb: WHITE,
+            a: 1.0,
+        };
+        let canvas = |x: f64, a: f64| {
+            let mut c = Canvas::new(20, 20);
+            c.block((x, 0.0), (20.0, 20.0), 2.0, WHITE, a);
+            c.line(&[(0.0, x), (9.0, 9.0)], pen);
+            c.area(&[(0.0, x), (9.0, 9.0)], 20.0, WHITE, a);
+            c
+        };
+        let first = canvas(1.0, 0.5).digest();
+        assert_eq!(first, canvas(1.0, 0.5).digest());
+        for other in [canvas(1.5, 0.5), canvas(1.0, 0.6), Canvas::new(20, 20)] {
+            assert_ne!(first, other.digest());
+        }
     }
 
     #[test]
@@ -391,7 +552,7 @@ mod tests {
     #[test]
     fn a_picture_goes_in_chunks_that_say_whether_more_come() {
         // Noise, so it stays large when compressed.
-        let mut c = Canvas::new(80, 40);
+        let mut c = Pixels::new(80, 40);
         let mut n = 1u32;
         for b in &mut c.px {
             n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);

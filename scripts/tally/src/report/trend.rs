@@ -10,7 +10,7 @@ use jiff::civil::{Date, Weekday};
 use serde::Serialize;
 
 use super::scan::Outcome;
-use super::{Spread, Value, between, issues, spread};
+use super::{Issue, Spread, Value, between, issues, spread};
 use crate::history::{Day, Tokens};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -259,8 +259,7 @@ fn blank<'a>(periods: &[Period]) -> Vec<(Point, BTreeSet<&'a str>)> {
 
 /// What an issue cost in all, spread over those last worked on in each
 /// period: a finished one counts once, where it ended.
-pub fn issue_cost(days: &[Day], periods: &[Period], project: Option<&str>) -> Vec<Spread> {
-    let all = issues(days, project);
+pub fn issue_cost(all: &[Issue], periods: &[Period]) -> Vec<Spread> {
     periods
         .iter()
         .map(|p| {
@@ -304,7 +303,7 @@ pub fn trends(days: &[Day], by: By, count: usize, today: Date, project: Option<&
         refused: of(Of::Missed(Outcome::Refused)),
         failed: of(Of::Missed(Outcome::Failed)),
         checks_failed: of(Of::Missed(Outcome::Check)),
-        issue_cost: issue_cost(days, &periods, project),
+        issue_cost: issue_cost(&issues(days, project), &periods),
         periods,
     }
 }
@@ -409,7 +408,7 @@ mod tests {
         };
         let days = [on("2026-12-07", 5.0), on("2026-12-14", 7.0)];
         let p = periods(By::Week, 2, &days, date(2026, 12, 20));
-        let s = issue_cost(&days, &p, None);
+        let s = issue_cost(&issues(&days, None), &p);
         assert_eq!((s[0].count, s[1].count, s[1].median), (0, 1, 12.0));
     }
 }

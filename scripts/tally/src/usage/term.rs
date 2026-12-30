@@ -135,10 +135,12 @@ fn restore() {
     }
 }
 
-pub fn print(s: &str) {
+/// Whether the terminal took all of it.
+pub fn print(s: &str) -> bool {
     let mut out = std::io::stdout().lock();
-    let _ = out.write_all(s.as_bytes());
-    let _ = out.flush();
+    out.write_all(s.as_bytes())
+        .and_then(|()| out.flush())
+        .is_ok()
 }
 
 /// The keys in what a terminal sent. An escape it has no name for is dropped

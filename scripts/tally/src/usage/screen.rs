@@ -176,6 +176,7 @@ impl Screen {
             self.pictures.push(Picture { at, canvas });
             return;
         }
+        let px = canvas.paint();
         for y in 0..h {
             for x in 0..w {
                 let i = (at.y + y) * self.cols + at.x + x;
@@ -187,7 +188,7 @@ impl Screen {
                     };
                     (mix(r, below.0), mix(g, below.1), mix(b, below.2))
                 };
-                let (top, low) = (canvas.pixel(x, 2 * y), canvas.pixel(x, 2 * y + 1));
+                let (top, low) = (px.pixel(x, 2 * y), px.pixel(x, 2 * y + 1));
                 if top[3] > 0 || low[3] > 0 {
                     let style = Style {
                         fg: Some(over(top)),
@@ -267,22 +268,25 @@ impl Screen {
     }
 }
 
-/// Which pictures the terminal holds. A new picture goes to an id it isn't
-/// showing, and the old one is deleted once the cells that show the new are
-/// out, so a chart never blinks.
+/// What the terminal holds, so only what changed is painted and sent. A new
+/// picture goes to an id it isn't showing, and the old one is deleted once the
+/// cells that show the new are out, so a chart never blinks.
 #[derive(Debug, Default)]
 pub struct Held {
     /// By place among the pictures: the id and what it holds.
     shown: Vec<Option<(u8, u64)>>,
+    /// Each row as it was last sent.
+    lines: Vec<String>,
 }
 
 /// The first id used; under 256, so a cell's colour can name it.
 const FIRST: u8 = 70;
 
 impl Held {
-    /// The escapes that show `screen`.
+    /// The escapes that turn what was shown last into `screen`: none when that
+    /// is the same.
     pub fn show(&mut self, screen: &Screen) -> String {
-        let (mut out, mut ids) = (String::from("\x1b[?2026h"), Vec::new());
+        let (mut fresh, mut ids) = (Vec::new(), Vec::new());
         let mut stale = String::new();
         let count = screen.pictures.len();
         self.shown.resize(self.shown.len().max(count), None);
@@ -309,16 +313,37 @@ impl Held {
                 None => pair,
             };
             *slot = Some((id, digest));
-            out.push_str(&canvas::transmit(id, &p.canvas, p.at.w, p.at.h));
+            fresh.push((id, p));
             ids.push(id);
         }
-        for (y, line) in screen.lines(&ids).into_iter().enumerate() {
-            let _ = write!(out, "\x1b[{};1H{line}", y + 1);
+        let mut out = send(&fresh);
+        let lines = screen.lines(&ids);
+        for (y, line) in lines.iter().enumerate() {
+            if self.lines.get(y) != Some(line) {
+                let _ = write!(out, "\x1b[{};1H{line}", y + 1);
+            }
         }
+        self.lines = lines;
         out.push_str(&stale);
-        out.push_str("\x1b[?2026l");
-        out
+        if out.is_empty() {
+            return out;
+        }
+        format!("\x1b[?2026h{out}\x1b[?2026l")
     }
+}
+
+/// The escapes that send `pictures`, painted and compressed side by side.
+fn send(pictures: &[(u8, &Picture)]) -> String {
+    let one = |(id, p): &(u8, &Picture)| canvas::transmit(*id, &p.canvas.paint(), p.at.w, p.at.h);
+    let Some((last, rest)) = pictures.split_last() else {
+        return String::new();
+    };
+    std::thread::scope(|scope| {
+        let rest: Vec<_> = rest.iter().map(|p| scope.spawn(move || one(p))).collect();
+        let last = one(last);
+        let rest = rest.into_iter().map(|t| t.join().expect("a panic aborts"));
+        rest.chain([last]).collect()
+    })
 }
 
 /// The deletion of every picture [`Held`] can have sent.
@@ -363,6 +388,48 @@ mod tests {
             held.show(&Screen::new(4, 1, Some((10, 20))))
                 .contains("a=d,d=I,i=71")
         );
+    }
+
+    #[test]
+    fn only_the_rows_that_changed_are_sent() {
+        let at = Rect::new(0, 2, 2, 1);
+        let screen = |top: &str, rgb| {
+            let mut s = Screen::new(4, 3, Some((10, 20)));
+            s.put(0, 0, fg(BLUE), top);
+            s.put(0, 1, fg(BLUE), "same");
+            let mut c = s.canvas(at);
+            c.rect((0.0, 0.0), (9.0, 9.0), rgb, 1.0);
+            s.lay(at, c);
+            s
+        };
+        let rows = |out: &str| [1, 2, 3].map(|y| out.contains(&format!("\x1b[{y};1H")));
+        let mut held = Held::default();
+        assert_eq!(rows(&held.show(&screen("a", BLUE))), [true; 3]);
+        assert_eq!(held.show(&screen("a", BLUE)), "");
+        assert_eq!(rows(&held.show(&screen("b", BLUE))), [true, false, false]);
+        // The new picture has another id, which its cells are to name.
+        assert_eq!(rows(&held.show(&screen("b", RED))), [false, false, true]);
+        assert_eq!(
+            rows(&Held::default().show(&screen("b", RED))),
+            [true; 3],
+            "a terminal that holds nothing"
+        );
+    }
+
+    #[test]
+    fn pictures_painted_side_by_side_are_sent_in_their_order() {
+        let mut s = Screen::new(6, 1, Some((10, 20)));
+        for x in 0..6 {
+            let at = Rect::new(x, 0, 1, 1);
+            let mut c = s.canvas(at);
+            c.rect((0.0, 0.0), (1.0 + x as f64, 9.0), BLUE, 1.0);
+            s.lay(at, c);
+        }
+        let out = Held::default().show(&s);
+        let at: Vec<_> = (0..6)
+            .map(|n| out.find(&format!("i={},", FIRST + 2 * n)).unwrap())
+            .collect();
+        assert!(at.is_sorted(), "{at:?}");
     }
 
     #[test]
