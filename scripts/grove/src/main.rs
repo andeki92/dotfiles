@@ -49,6 +49,8 @@ const STILL: Duration = Duration::from_secs(1);
 /// What a thread beside the screen has read, and for which project.
 enum News {
     Tasks(Result<Vec<Task>, String>),
+    /// Those there are so far.
+    Early(Vec<Task>),
     Live(Live),
     Body(u32, Result<String, String>),
 }
@@ -235,6 +237,7 @@ fn take(app: &mut App, news: News) {
             (app.reading, app.error) = (false, None);
             app.fill(tasks, Timestamp::now());
         }
+        News::Early(tasks) => app.fill(tasks, Timestamp::now()),
         News::Tasks(Err(e)) => (app.reading, app.error) = (false, Some(e)),
         News::Live(live) => {
             app.watch(live);
@@ -265,7 +268,9 @@ fn start(app: &mut App, send: &Post) {
     }
     let fresh = kept.is_some_and(|k| {
         app.fill(k.tasks, k.at);
-        Timestamp::now().as_second() - k.at.as_second() < FRESH
+        // Not one that was left halfway.
+        let whole = !app.epics_missing();
+        whole && Timestamp::now().as_second() - k.at.as_second() < FRESH
     });
     if !fresh {
         fetch(app, send);
@@ -274,16 +279,26 @@ fn start(app: &mut App, send: &Post) {
 
 fn fetch(app: &mut App, send: &Post) {
     app.reading = true;
-    let before = app.tasks.clone();
+    let before = forge::Copy {
+        at: app.at.unwrap_or(Timestamp::UNIX_EPOCH),
+        tasks: app.tasks.clone(),
+    };
+    let early = send.clone();
     beside(app, send, move |p| {
-        let tasks = forge::list(p, &before);
-        if let (Ok(tasks), Some(state)) = (&tasks, forge::state()) {
+        let keep = |tasks: &[Task]| {
             let copy = forge::Copy {
                 at: Timestamp::now(),
-                tasks: tasks.clone(),
+                tasks: tasks.to_vec(),
             };
             // Without it the page only opens empty.
-            let _ = forge::save(&state, p, &copy);
+            let _ = forge::state().map(|s| forge::save(&s, p, &copy));
+        };
+        let tasks = forge::list(p, &before, |tasks| {
+            keep(tasks);
+            let _ = early.send((p.root.clone(), News::Early(tasks.to_vec())));
+        });
+        if let Ok(tasks) = &tasks {
+            keep(tasks);
         }
         News::Tasks(tasks)
     });

@@ -97,11 +97,13 @@ pub fn draw(frame: &mut Frame, app: &App, ms: u128) {
     if app.page.places.is_empty() {
         let says = match (&app.error, app.reading) {
             (_, true) => "Reading the tasks …",
-            (Some(_), _) => "The tasks couldn't be read.",
+            (Some(e), _) => e,
             _ if app.only.is_some() => "Nothing is open in this epic.",
             _ => "No open tasks.",
         };
-        buf.set_stringn(at.x, at.y, says, at.width.into(), fg(GREY));
+        for (says, y) in wrap(says, at.width.into(), 9).iter().zip(at.y..at.bottom()) {
+            buf.set_stringn(at.x, y, says, at.width.into(), fg(GREY));
+        }
     }
     page(buf, at, app, ms);
     keys(buf, part(AT.1 + rows + 1, 1), app);
@@ -114,32 +116,51 @@ pub fn draw(frame: &mut Frame, app: &App, ms: u128) {
 }
 
 fn top(buf: &mut Buffer, at: Rect, app: &App) {
-    let mut x = 0;
+    let room = usize::from(at.width);
     let mut pane = Pane {
         buf,
         area: at,
         from: (0, 0),
     };
-    let mut put = |s: &str, style: Style| {
-        pane.put(x, 0, s, style);
-        x += s.width();
-    };
-    put(&app.project.label, fg(WHITE).add_modifier(Modifier::BOLD));
-    for (mark, count) in &app.page.count {
-        put("   ", Style::new());
-        put(&format!("{} {count} ", sign(*mark)), fg(colour(*mark)));
-        put(word(*mark), fg(GREY));
+    pane.put(
+        0,
+        0,
+        &app.project.label,
+        fg(WHITE).add_modifier(Modifier::BOLD),
+    );
+    let mut x = app.project.label.width() + 3;
+    if let Some(e) = &app.error {
+        pane.put(x, 0, &cut(e, room.saturating_sub(x)), fg(RED));
+        return;
     }
-    let (says, style) = match (&app.error, app.reading, app.at) {
-        (Some(e), ..) => (e.clone(), fg(RED)),
-        (_, true, None) => (String::new(), fg(GREY)),
-        (_, true, Some(at)) => (format!("read {}, reading again …", ago(at)), fg(GREY)),
-        (_, false, Some(at)) => (format!("read {}", ago(at)), fg(FAINT)),
-        (_, false, None) => (String::new(), fg(FAINT)),
+    let counts = app.page.count.iter();
+    let counts: Vec<_> = counts
+        .map(|(m, n)| (*m, format!("{} {n}", sign(*m))))
+        .collect();
+    let short: usize = counts.iter().map(|(_, s)| s.width() + 3).sum();
+    let words: usize = counts.iter().map(|(m, _)| word(*m).width() + 1).sum();
+    // Where they don't fit, the signs say it alone.
+    let words = x + short + words <= room;
+    for (mark, says) in counts {
+        pane.put(x, 0, &says, fg(colour(mark)));
+        x += says.width() + 1;
+        if words {
+            pane.put(x, 0, word(mark), fg(GREY));
+            x += word(mark).width() + 1;
+        }
+        x += 2;
+    }
+    let (says, ink) = match (app.reading, app.at) {
+        (true, Some(_)) if app.epics_missing() => {
+            ("reading which epics they are in …".into(), GREY)
+        }
+        (true, Some(at)) => (format!("read {}, reading again …", ago(at)), GREY),
+        (false, Some(at)) => (format!("read {}", ago(at)), FAINT),
+        (_, None) => return,
     };
-    let says = cut(&says, usize::from(at.width).saturating_sub(x + 3));
-    let x = usize::from(at.width).saturating_sub(says.width());
-    pane.put(x, 0, &says, style);
+    if x + says.width() <= room {
+        pane.put(room - says.width(), 0, &says, fg(ink));
+    }
 }
 
 fn ago(at: Timestamp) -> String {
@@ -270,6 +291,11 @@ fn keys(buf: &mut Buffer, at: Rect, app: &App) {
         all.push(("p", "project"));
     }
     all.extend([("r", "refresh"), ("q", "close")]);
+    let wide = |(key, does): &(&str, &str)| key.width() + does.width() + 4;
+    // Where they don't fit, the last ones go, but not how to get out.
+    while all.len() > 1 && all.iter().map(wide).sum::<usize>() > usize::from(at.width) + 3 {
+        all.remove(all.len() - 2);
+    }
     let mut pane = Pane {
         buf,
         area: at,
@@ -520,11 +546,25 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_screen_still_says_how_things_stand_and_how_to_leave() {
+        let shown = text(&shot(&mut demo(), 80, 24, 0));
+        let lines: Vec<&str> = shown.lines().collect();
+        assert!(lines[1].contains("◆ 2   ? 1   ● 5   ○ 6   ✓ 3"), "{shown}");
+        assert!(lines[23].trim_end().ends_with("q close"), "{shown}");
+        assert!(!lines[1].contains('…'));
+    }
+
+    #[test]
     fn what_went_wrong_is_said_on_top() {
         let mut app = demo();
         app.error = Some("no login for the forge".into());
         assert!(text(&shot(&mut app, 150, 40, 0)).contains("no login for the forge"));
         app.fill(Vec::new(), Timestamp::now());
-        assert!(text(&shot(&mut app, 150, 40, 0)).contains("couldn't be read"));
+        assert!(
+            text(&shot(&mut app, 150, 40, 0))
+                .matches("no login")
+                .count()
+                == 2
+        );
     }
 }

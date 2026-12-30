@@ -5,18 +5,25 @@ somebody is at right now. The tasks are the issues of GitHub, GitLab or Forgejo,
 read through [`1st`](https://gitlab.com/bache-klever/0th).
 
 ```text
-EPIC #100   Turn the back field into an orchard                       EPIC #110   Rebuild the stone wall
-1 being worked on · 1 ready · 2 waiting · 1 done                      1 being worked on · 1 waiting
+EPIC #100   Turn the back field into an orchard                              EPIC #110   Rebuild the stone wall b…
+1 being worked on · 2 ready · 3 waiting · 1 done                             1 being worked on · 2 waiting · 1 do…
 
-✓ #101   Test the soil                                                ⠹ #112   Lay the first course
-  │                                                                     │
-  ├────────────────────────────────┐                                    │
-  ▼                                ▼                                    │
-● #102   Order the trees         ⠹ #103   Dig the holes                 │
-  │                                │                                    │
-  │ ┌──────────────────────────────┴────────────────────────────────────│─┐
-  ▼ ▼                                                                   ▼ ▼
-○ #104   Plant the trees                                              ○ #113   Build up to the gate post
+✓ #101   Test the soil in all four                                           ✓ #111   Sort the fallen stones by
+  │      corners                                                               │      size
+  ├────────────────────────────────────┐                                       │
+  ▼                                    ▼                                       ▼
+● #102   Order the trees, with two   ⠹ #103   Dig the holes before the       ⠹ #112   Lay the first course on
+  │      kinds that flower at once     │      ground freezes                   │      firm ground
+  │ ┌──────────────────────────────────┴───────────────────────────────────────│─┐
+  ▼ ▼                                                                          ▼ ▼
+○ #104   Plant the trees                                                     ○ #113   Build up to the gate post
+  │                                                                            │
+  ├────────────────────────────────────┐                                       │
+  ▼                                    ▼                                       ▼
+○ #105   Stake the young ones        ○ #106   Wrap the trunks so the         ○ #114   Hang the gate
+         against the west wind                hares leave them alone
+
+ON THEIR OWN IN #100
 ```
 
 `grove --demo` shows it with made-up tasks. In Rex, `cmd+i` opens it over the tab
@@ -67,8 +74,10 @@ The mouse chooses and scrolls.
   written within 15 minutes, for the task its branch is named after
   (`123-flaky-tests`), or else its worktree.
 - **Epics and closing times:** the same list, where `1st` puts them in it. Up to
-  0.28 it doesn't: then `grove` asks for each open task by itself the first
-  time, which takes some seconds more, and can't show what was closed today.
+  0.28 it doesn't. Then `grove` asks for each open task by itself the first
+  time, minutes for hundreds of them, and moves each to its epic as it hears. A task counts as closed when `grove` first sees it
+  so, if it read the tasks within the six hours before, and `f` leaves out those
+  that were finished before it ever saw them.
 
 It only reads. To change a task, use `1st` or the forge.
 

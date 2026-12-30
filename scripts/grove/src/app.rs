@@ -8,7 +8,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, Mous
 
 use crate::page::{self, Kind, Page, Place, Shown};
 use crate::project::Project;
-use crate::tasks::{Live, Mark, Task, lately};
+use crate::tasks::{Live, Mark, State, Task, lately};
 
 /// What is left to do outside the screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +75,12 @@ impl App {
     /// No project was chosen yet: there is nothing to show but the question.
     pub fn asks(&self) -> bool {
         self.at.is_none() && !self.reading && self.error.is_none()
+    }
+
+    /// Whether some open tasks' epics are still to be read.
+    pub fn epics_missing(&self) -> bool {
+        let mut tasks = self.tasks.iter();
+        tasks.any(|t| t.unsure && t.state == State::Open)
     }
 
     pub fn place(&self) -> Option<&Place> {

@@ -78,7 +78,8 @@ pub fn build(tasks: &[Task], live: &Live, shown: Shown, room: usize) -> Page {
     let lately = |t: &Task| t.closed.is_some_and(|c| c >= shown.since);
     let seen = |t: &Task| match t.state {
         State::Open | State::Unknown => true,
-        State::Done => shown.finished || lately(t),
+        // One of unknown epic would seem to have none.
+        State::Done => shown.finished && !t.unsure || lately(t),
         State::Abandoned => lately(t),
         State::Deferred => false,
     };
@@ -162,7 +163,9 @@ impl<'a> Build<'a> {
         for (g, group) in groups.iter().enumerate() {
             for need in group.own.iter().flat_map(|t| &t.needs) {
                 let other = need.number().and_then(|n| home.get(&n));
-                if let Some(o) = other.filter(|o| **o != g) {
+                // Those of no epic can be hundreds, and come last.
+                let apart = |o: usize| o != g && groups[o].epic > 0 && group.epic > 0;
+                if let Some(o) = other.filter(|o| apart(**o)) {
                     *links.entry((g.min(*o), g.max(*o))).or_default() += 1;
                 }
             }
@@ -291,7 +294,6 @@ impl<'a> Build<'a> {
             let title = match (groups.len(), drawn, g.epic) {
                 (1, false, _) => String::new(),
                 (1, true, _) => "ON THEIR OWN".into(),
-                (_, _, 0) => "ON THEIR OWN, IN NO EPIC".into(),
                 (_, _, n) => format!("ON THEIR OWN IN #{n}"),
             };
             self.list(page, &title, alone, Kind::Task);
@@ -544,6 +546,8 @@ NO EPIC
         assert_eq!(now(shown), [1, 2, 3, 4, 5]);
         shown.only = Some(5);
         assert_eq!(now(shown), [5, 6]);
+        tasks[5].unsure = true;
+        assert!(build(&tasks, &Live::new(), shown, 80).places.is_empty());
     }
 
     #[test]

@@ -50,7 +50,7 @@ pub struct Task {
     pub needs: Vec<Blocker>,
     pub closed: Option<Timestamp>,
     pub url: String,
-    /// Its epic couldn't be read, and is to be asked for again.
+    /// Its epic wasn't read.
     #[serde(default)]
     pub unsure: bool,
 }

@@ -64,12 +64,18 @@ pub struct Detail {
     blockers: Vec<Blocker>,
 }
 
-/// Every task of `project`. `before` is what was known of them.
-pub fn list(project: &Project, before: &[Task]) -> Result<Vec<Task>, String> {
+/// Every task of `project`. `before` is what was known of them. Where it takes
+/// long, `early` gets what there is so far.
+pub fn list(
+    project: &Project,
+    before: &Copy,
+    early: impl Fn(&[Task]),
+) -> Result<Vec<Task>, String> {
     let out = first(project, &["issue", "list", "--state", "all", "--json"])?;
     let (mut tasks, whole) = parse(&out)?;
     if !whole {
-        fill(&mut tasks, before, |n| detail(project, n).ok());
+        carry(&mut tasks, before, Timestamp::now());
+        fill(&mut tasks, early, |n| detail(project, n).ok());
     }
     Ok(tasks)
 }
@@ -102,44 +108,67 @@ fn parse(out: &str) -> Result<(Vec<Task>, bool), String> {
     Ok((list.issues.into_iter().map(task).collect(), whole))
 }
 
-/// `1st` up to 0.28 lists no epics. Each open task's own page has its epic,
-/// which hardly ever changes, so it is asked for once.
-fn fill(tasks: &mut [Task], before: &[Task], ask: impl Fn(u32) -> Option<Detail> + Sync) {
-    let known = before.iter().filter(|t| !t.unsure);
+/// `1st` up to 0.28 lists no epics and no closing times. Epics hardly ever
+/// change, so they are taken from `before`. A task that was open the last time
+/// and no longer is, was closed since.
+fn carry(tasks: &mut [Task], before: &Copy, now: Timestamp) {
+    let known = before.tasks.iter().filter(|t| !t.unsure);
     let known: HashMap<u32, &Task> = known.map(|t| (t.number, t)).collect();
-    let mut new = Vec::new();
-    for t in tasks.iter_mut() {
-        if let Some(k) = known.get(&t.number) {
-            t.parent = k.parent;
-            let held = |b: &Blocker| t.needs.iter().any(|n| n.name == b.name);
-            let gone: Vec<Blocker> = k.needs.iter().filter(|b| !held(b)).cloned().collect();
-            // The list leaves out what no longer holds it back.
-            t.needs.extend(gone.into_iter().map(|b| Blocker {
-                state: State::Done,
-                foreign: false,
-                ..b
-            }));
-        } else if t.state == State::Open {
-            new.push(Mutex::new(t));
+    // Longer ago, and it could have been any day.
+    let recent = now.as_second() - before.at.as_second() < 6 * 3600;
+    for t in tasks {
+        let Some(k) = known.get(&t.number) else {
+            t.unsure = true;
+            continue;
+        };
+        let over = matches!(t.state, State::Done | State::Abandoned);
+        t.parent = k.parent;
+        t.closed = match k.state {
+            State::Open if over && recent => Some(now),
+            _ => k.closed.filter(|_| over),
+        };
+        let held = |b: &Blocker| t.needs.iter().any(|n| n.name == b.name);
+        let gone: Vec<Blocker> = k.needs.iter().filter(|b| !held(b)).cloned().collect();
+        // The list leaves out what no longer holds it back.
+        t.needs.extend(gone.into_iter().map(|b| Blocker {
+            state: State::Done,
+            foreign: false,
+            ..b
+        }));
+    }
+}
+
+/// How many tasks' pages are read before what they say is shown.
+const ROUND: usize = 24;
+
+/// Asks for the epic of each open task that has none known. Finished ones can
+/// be hundreds, too many to ask for.
+fn fill(tasks: &mut [Task], early: impl Fn(&[Task]), ask: impl Fn(u32) -> Option<Detail> + Sync) {
+    let new = tasks.iter().enumerate();
+    let new = new.filter(|(_, t)| t.unsure && t.state == State::Open);
+    let new: Vec<(usize, u32)> = new.map(|(i, t)| (i, t.number)).collect();
+    for round in new.chunks(ROUND) {
+        early(tasks);
+        let next = AtomicUsize::new(0);
+        let found = Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    while let Some((i, number)) = round.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let page = ask(*number);
+                        let mut found = found.lock().unwrap_or_else(|e| e.into_inner());
+                        found.extend(page.map(|d| (*i, d)));
+                    }
+                });
+            }
+        });
+        for (i, d) in found.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            let t = &mut tasks[i];
+            t.parent = d.parent.filter(|p| *p != t.number);
+            t.needs = d.blockers;
+            t.unsure = false;
         }
     }
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|s| {
-        for _ in 0..8 {
-            s.spawn(|| {
-                while let Some(task) = new.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let mut task = task.lock().unwrap_or_else(|e| e.into_inner());
-                    match ask(task.number) {
-                        Some(d) => {
-                            task.parent = d.parent.filter(|p| *p != task.number);
-                            task.needs = d.blockers;
-                        }
-                        None => task.unsure = true,
-                    }
-                }
-            });
-        }
-    });
 }
 
 /// The line that holds it: `1st` may say what to do next on another.
@@ -230,7 +259,7 @@ next: something
 
     #[test]
     fn a_list_without_them_is_filled_from_each_page_once() {
-        let (mut tasks, whole) = parse(OLD).unwrap();
+        let (tasks, whole) = parse(OLD).unwrap();
         assert!(!whole);
         let asked = Mutex::new(Vec::new());
         let ask = |n| {
@@ -238,17 +267,48 @@ next: something
             let page = r##"{"parent":1,"body":"","blockers":[{"name":"#2","state":"open"}]}"##;
             serde_json::from_str(page).ok()
         };
-        fill(&mut tasks, &[task(2, Some(1), &[9])], ask);
+        let at = Timestamp::now();
+        let known = Copy {
+            at,
+            tasks: vec![task(2, Some(1), &[9])],
+        };
+        let mut some = tasks.clone();
+        carry(&mut some, &known, at);
+        let shown = std::cell::Cell::new(0);
+        fill(&mut some, |t| shown.set(t.len()), ask);
         assert_eq!(*asked.lock().unwrap(), [3], "2 is known");
-        assert_eq!((tasks[0].parent, tasks[1].parent), (Some(1), Some(1)));
-        assert_eq!(tasks[1].needs[0].state, State::Done, "9 no longer stands");
+        assert_eq!(shown.get(), 2, "shown before its epic is known");
+        assert_eq!((some[0].parent, some[1].parent), (Some(1), Some(1)));
+        assert_eq!(some[1].needs[0].state, State::Done, "9 no longer stands");
 
-        let (mut tasks, _) = parse(OLD).unwrap();
-        fill(&mut tasks, &[], |_| None);
-        let before = tasks.clone();
-        asked.lock().unwrap().clear();
-        fill(&mut tasks, &before, ask);
-        assert_eq!(asked.lock().unwrap().len(), 2, "not taken for an answer");
+        let mut none = tasks.clone();
+        carry(&mut none, &Copy { at, tasks: vec![] }, at);
+        fill(&mut none, |_| {}, |_| None);
+        assert!(none.iter().all(|t| t.unsure), "not taken for an answer");
+        let mut again = tasks;
+        carry(&mut again, &Copy { at, tasks: none }, at);
+        fill(&mut again, |_| {}, ask);
+        assert!(again.iter().all(|t| !t.unsure && t.parent == Some(1)));
+    }
+
+    #[test]
+    fn a_task_that_is_no_longer_open_was_closed_since_the_last_time() {
+        let now: Timestamp = "2026-12-30T10:00:00Z".parse().unwrap();
+        let ago = |hours: i64| Timestamp::from_second(now.as_second() - hours * 3600).unwrap();
+        let mut done = task(1, None, &[]);
+        done.state = State::Done;
+        let closed = |at: Timestamp, known: Vec<Task>| {
+            let mut tasks = [done.clone()];
+            carry(&mut tasks, &Copy { at, tasks: known }, now);
+            let [t] = tasks;
+            t
+        };
+        let open = task(1, Some(5), &[]);
+        let t = closed(ago(1), vec![open.clone()]);
+        assert_eq!((t.closed, t.parent, t.unsure), (Some(now), Some(5), false));
+        assert_eq!(closed(ago(0), vec![t]).closed, Some(now), "and stays so");
+        assert_eq!(closed(ago(9), vec![open]).closed, None, "no telling when");
+        assert!(closed(ago(0), Vec::new()).unsure, "nor what it was part of");
     }
 
     #[test]
