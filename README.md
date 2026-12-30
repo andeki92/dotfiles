@@ -133,6 +133,13 @@ pull that changes it reaches the machine with the rest. `tally` (`cmd+u` in
 Rex) shows days, weeks and months as charts, and `tally report` says what the
 last two weeks went to and which calls were wasted.
 
+## Tasks as a tree
+
+`scripts/grove/` is another ([its README](scripts/grove/README.md)). It draws a
+project's issues on GitHub, GitLab or Forgejo as a tree: what waits for what,
+what is ready to start, and what an agent is working on right now. `cmd+i` in Rex
+opens it for the project you are in. Bootstrap builds it the same way.
+
 ## Portability rules
 
 - **No machine's paths in a tracked file.** Use `$HOME` or `~`. Whatever really
@@ -155,6 +162,7 @@ last two weeks went to and which calls were wasted.
 │   ├── bootstrap.sh      # the one entrypoint
 │   ├── roles.sh          # this machine's roles
 │   ├── post-stow.sh      # platform git config and identities
+│   ├── grove/            # a project's tasks as a tree (Rust)
 │   ├── installers.sh     # CLIs with their own installers (Claude Code, hf)
 │   ├── *-setup.sh, pi-*  # per-role setup, run by bootstrap.sh
 │   ├── tally/            # Claude Code's status line and usage charts (Rust)

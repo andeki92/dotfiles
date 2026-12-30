@@ -1,7 +1,7 @@
 # rex — terminal multiplexer
 
 [Rex](https://www.superlogical.com/rex/docs) reads one Lua file,
-`~/.config/rex/init.lua`. Here it does two things:
+`~/.config/rex/init.lua`. Here it does three things:
 
 - It loads `~/.config/rex/rex-acp.lua`, which
   [rex-acp](https://gitlab.com/bache-klever/rex-acp) writes and keeps up to
@@ -11,6 +11,9 @@
 - `cmd+u` opens [tally](../../scripts/tally/README.md#charts), what agents'
   work went to as charts, in a floating pane over the tab, and closes it again.
   It is also "Tally" in the command palette.
+- `cmd+i` opens [grove](../../scripts/grove/README.md), the tasks of the project
+  the focused pane is in as a tree, in the same way. `p` in it switches between
+  the projects listed for `cmd+b` below. It is also "Grove" in the palette.
 
 The server keeps its own state (`logs/`, `.claude/`) beside init.lua in
 `~/.config/rex/`, so this package links the file, never the folder.

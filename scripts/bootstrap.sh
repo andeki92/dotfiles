@@ -335,6 +335,15 @@ else
   warn "cargo not found: Claude Code has no status line until the rust role is on (scripts/roles.sh), then run this again"
 fi
 
+# Rex runs it from there too (config/rex, cmd+i).
+step "grove: a project's tasks as a tree"
+if (( dry )) || command -v cargo >/dev/null 2>&1; then
+  run cargo install --quiet --locked --root "$HOME/.cargo" --path "$SCRIPTS/grove" ||
+    warn "grove didn't build: see above. Any earlier build stays in place."
+else
+  warn "cargo not found: no grove until the rust role is on (scripts/roles.sh), then run this again"
+fi
+
 step "Git platform config"
 run "$SCRIPTS/post-stow.sh"
 
