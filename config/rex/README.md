@@ -15,6 +15,11 @@
   the focused pane is in as a tree, in the same way. `p` in it switches between
   the projects listed for `cmd+b` below. It is also "Grove" in the palette.
 
+Over a session on another machine, both open there and show that machine's
+usage and tasks. The program has to be installed on it; the pane says so when
+it isn't. The keys come from the `init.lua` of the Mac they are pressed on. Its
+project list stays behind, so there `p` in grove has nothing to switch to.
+
 The server keeps its own state (`logs/`, `.claude/`) beside init.lua in
 `~/.config/rex/`, so this package links the file, never the folder.
 
