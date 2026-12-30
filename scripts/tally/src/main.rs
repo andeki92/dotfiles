@@ -18,8 +18,8 @@ usage: tally [--demo]        the history as charts; --demo shows a made-up one
        tally statusline      Claude Code's status line, from its JSON on stdin
        tally history         bring the history up to date
 
-The charts show what the work cost over time and who did it, what each issue
-cost, which calls went to waste, and the plan windows.";
+The charts show what the work cost over time, by model or who did it, what each
+issue cost, which calls went to waste, and the plan windows.";
 
 const REPORT_USAGE: &str = "\
 usage: tally report [--days N] [--since DATE] [--until DATE]

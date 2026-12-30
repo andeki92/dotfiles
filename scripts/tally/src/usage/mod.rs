@@ -22,7 +22,7 @@ use jiff::{Timestamp, Zoned};
 use crate::history::{self, Day, Source};
 use crate::limits::Sample;
 use crate::report::scan::Outcome;
-use crate::report::trend::{By, Metric};
+use crate::report::trend::{By, Metric, Of};
 use counts::Counts;
 use screen::{Held, Rect};
 use term::{Key, Term};
@@ -46,13 +46,42 @@ impl View {
     ];
 }
 
-/// What the trends are of.
+/// What the overview and the trends are of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
+    Model,
     Who,
     Project,
-    Model,
     Source,
+}
+
+impl Group {
+    fn next(self) -> Self {
+        match self {
+            Group::Model => Group::Who,
+            Group::Who => Group::Project,
+            Group::Project => Group::Source,
+            Group::Source => Group::Model,
+        }
+    }
+
+    /// What to count for it, and what it is called.
+    pub fn of(self) -> (Of, &'static str) {
+        match self {
+            Group::Model => (Of::Model, "Models"),
+            Group::Who => (Of::Who, "Who did the work"),
+            Group::Project => (Of::Project, "Projects"),
+            Group::Source => (Of::Source, "Claude Code and pi"),
+        }
+    }
+
+    /// `name` as there is room for it: every model would else start alike.
+    pub fn short(self, name: &str) -> &str {
+        match self {
+            Group::Model => name.strip_prefix("claude-").unwrap_or(name),
+            _ => name,
+        }
+    }
 }
 
 /// What a click on a part of the screen does.
@@ -110,7 +139,7 @@ impl App {
             now,
             view: View::Overview,
             by: By::Week,
-            group: Group::Who,
+            group: Group::Model,
             metric: Metric::Cost,
             outcome: Outcome::Refused,
             project: None,
@@ -154,7 +183,7 @@ impl App {
 
     /// The projects, the dearest in the periods shown first.
     fn projects(&self) -> Vec<String> {
-        use crate::report::trend::{Of, periods, series};
+        use crate::report::trend::{periods, series};
         let shown = periods(self.by, self.count(), &self.days, self.today());
         let of = series(&self.days, &shown, Of::Project, None);
         of.into_iter().take(12).map(|s| s.name).collect()
@@ -204,14 +233,7 @@ impl App {
                             Outcome::Check | Outcome::Answer => Outcome::Refused,
                         }
                     }
-                    View::Trends => {
-                        self.group = match self.group {
-                            Group::Who => Group::Project,
-                            Group::Project => Group::Model,
-                            Group::Model => Group::Source,
-                            Group::Source => Group::Who,
-                        }
-                    }
+                    View::Overview | View::Trends => self.group = self.group.next(),
                     _ => return true,
                 }
                 self.choose(0);
@@ -243,7 +265,7 @@ impl App {
             }
             Key::Enter if self.view == View::Overview => {
                 let row = self.chosen.clone();
-                (self.group, self.metric) = (Group::Who, Metric::Cost);
+                self.metric = Metric::Cost;
                 self.go(View::Trends);
                 self.chosen = row;
             }
