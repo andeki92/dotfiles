@@ -10,7 +10,7 @@ use tally::history::{self, Day, Source};
 use tally::report::trend::{self, By};
 use tally::report::{self, print};
 use tally::usage::{self, App};
-use tally::{Env, Input, cache, draw, limits, theme};
+use tally::{Env, Input, cache, draw, limits, priority, theme};
 
 const HELP: &str = "\
 usage: tally [--demo]        the history as charts; --demo shows a made-up one
@@ -151,6 +151,7 @@ fn report(args: &[String]) -> Result<String, String> {
 }
 
 fn usage(demo: bool) -> Result<(), String> {
+    priority::urgent();
     let (now, tz) = (Timestamp::now().as_second(), TimeZone::system());
     if demo {
         let days = usage::demo::days(now, &tz);

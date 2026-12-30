@@ -196,6 +196,48 @@ impl Canvas {
         h.finish()
     }
 
+    /// The same drawing at half the size: a quarter of the pixels to paint,
+    /// send and show.
+    pub fn half(&self) -> Self {
+        let p = |p: Point| (p.0 / 2.0, p.1 / 2.0);
+        let mut to = Self::new(self.w.div_ceil(2), self.h.div_ceil(2));
+        to.shapes
+            .extend(self.shapes.iter().map(|shape| match shape {
+                Shape::Block {
+                    from,
+                    to,
+                    r,
+                    rgb,
+                    a,
+                } => Shape::Block {
+                    from: p(*from),
+                    to: p(*to),
+                    r: r / 2.0,
+                    rgb: *rgb,
+                    a: *a,
+                },
+                Shape::Stroke { segments, pen } => Shape::Stroke {
+                    segments: segments.iter().map(|s| (p(s.0), p(s.1))).collect(),
+                    pen: Pen {
+                        width: pen.width / 2.0,
+                        ..*pen
+                    },
+                },
+                Shape::Area {
+                    points,
+                    base,
+                    rgb,
+                    a,
+                } => Shape::Area {
+                    points: points.iter().map(|q| p(*q)).collect(),
+                    base: base / 2.0,
+                    rgb: *rgb,
+                    a: *a,
+                },
+            }));
+        to
+    }
+
     pub fn paint(&self) -> Pixels {
         let mut px = Pixels::new(self.w, self.h);
         for shape in &self.shapes {

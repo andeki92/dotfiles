@@ -6,6 +6,7 @@ use std::fmt::Write;
 use unicode_width::UnicodeWidthChar;
 
 use super::canvas::{self, Canvas, Rgb};
+use crate::priority;
 
 pub const BLUE: Rgb = (0x87, 0xaf, 0xff);
 pub const ORANGE: Rgb = (0xff, 0x87, 0x5f);
@@ -273,8 +274,9 @@ impl Screen {
 /// cells that show the new are out, so a chart never blinks.
 #[derive(Debug, Default)]
 pub struct Held {
-    /// By place among the pictures: the id and what it holds.
-    shown: Vec<Option<(u8, u64)>>,
+    /// By place among the pictures: the id, what it holds, and whether that is
+    /// a sketch.
+    shown: Vec<Option<(u8, u64, bool)>>,
     /// Each row as it was last sent.
     lines: Vec<String>,
 }
@@ -286,37 +288,53 @@ impl Held {
     /// The escapes that turn what was shown last into `screen`: none when that
     /// is the same.
     pub fn show(&mut self, screen: &Screen) -> String {
+        self.turn(screen, false)
+    }
+
+    /// The same with the pictures that changed at half their resolution, for
+    /// while the keys come faster than a terminal takes in whole ones.
+    pub fn sketch(&mut self, screen: &Screen) -> String {
+        self.turn(screen, true)
+    }
+
+    /// Whether a sketch is up, for [`Self::show`] to put right.
+    pub fn rough(&self) -> bool {
+        self.shown.iter().flatten().any(|s| s.2)
+    }
+
+    fn turn(&mut self, screen: &Screen, sketch: bool) -> String {
         let (mut fresh, mut ids) = (Vec::new(), Vec::new());
         let mut stale = String::new();
         let count = screen.pictures.len();
         self.shown.resize(self.shown.len().max(count), None);
         for (n, slot) in self.shown.iter_mut().enumerate() {
             let Some(p) = screen.pictures.get(n) else {
-                if let Some((id, _)) = slot.take() {
+                if let Some((id, ..)) = slot.take() {
                     stale.push_str(&canvas::delete(id));
                 }
                 continue;
             };
             let digest = p.canvas.digest() ^ ((p.at.w as u64) << 32) ^ p.at.h as u64;
-            if let Some((id, held)) = *slot
+            if let Some((id, held, rough)) = *slot
                 && held == digest
+                && (sketch || !rough)
             {
                 ids.push(id);
                 continue;
             }
             let pair = FIRST + 2 * n as u8;
             let id = match *slot {
-                Some((id, _)) => {
+                Some((id, ..)) => {
                     stale.push_str(&canvas::delete(id));
                     if id == pair { pair + 1 } else { pair }
                 }
                 None => pair,
             };
-            *slot = Some((id, digest));
+            *slot = Some((id, digest, sketch));
             fresh.push((id, p));
             ids.push(id);
         }
-        let mut out = send(&fresh);
+        let mut out = send(&fresh, sketch);
         let lines = screen.lines(&ids);
         for (y, line) in lines.iter().enumerate() {
             if self.lines.get(y) != Some(line) {
@@ -333,13 +351,27 @@ impl Held {
 }
 
 /// The escapes that send `pictures`, painted and compressed side by side.
-fn send(pictures: &[(u8, &Picture)]) -> String {
-    let one = |(id, p): &(u8, &Picture)| canvas::transmit(*id, &p.canvas.paint(), p.at.w, p.at.h);
+fn send(pictures: &[(u8, &Picture)], sketch: bool) -> String {
+    let one = |(id, p): &(u8, &Picture)| {
+        let px = if sketch {
+            p.canvas.half().paint()
+        } else {
+            p.canvas.paint()
+        };
+        canvas::transmit(*id, &px, p.at.w, p.at.h)
+    };
     let Some((last, rest)) = pictures.split_last() else {
         return String::new();
     };
+    let follow = priority::follow();
     std::thread::scope(|scope| {
-        let rest: Vec<_> = rest.iter().map(|p| scope.spawn(move || one(p))).collect();
+        let side = |p| {
+            scope.spawn(move || {
+                follow();
+                one(p)
+            })
+        };
+        let rest: Vec<_> = rest.iter().map(side).collect();
         let last = one(last);
         let rest = rest.into_iter().map(|t| t.join().expect("a panic aborts"));
         rest.chain([last]).collect()
@@ -414,6 +446,31 @@ mod tests {
             [true; 3],
             "a terminal that holds nothing"
         );
+    }
+
+    #[test]
+    fn a_sketch_is_put_right_and_what_was_sharp_stays() {
+        let screen = |rgb| {
+            let mut s = Screen::new(4, 1, Some((10, 20)));
+            for (x, rgb) in [(0, BLUE), (2, rgb)] {
+                let at = Rect::new(x, 0, 2, 1);
+                let mut c = s.canvas(at);
+                c.rect((0.0, 0.0), (9.0, 9.0), rgb, 1.0);
+                s.lay(at, c);
+            }
+            s
+        };
+        let mut held = Held::default();
+        held.show(&screen(BLUE));
+        let out = held.sketch(&screen(RED));
+        assert_eq!(out.matches("a=T").count(), 1, "the one that changed");
+        assert!(out.contains("s=10,v=10,i=73,c=2,r=1"), "half: {out}");
+        assert!(held.rough());
+        assert_eq!(held.sketch(&screen(RED)), "", "good enough for now");
+        let out = held.show(&screen(RED));
+        assert_eq!(out.matches("a=T").count(), 1);
+        assert!(out.contains("s=20,v=20,i=72,c=2,r=1"), "whole: {out}");
+        assert!(!held.rough());
     }
 
     #[test]

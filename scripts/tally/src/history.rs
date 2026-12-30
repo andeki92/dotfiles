@@ -24,6 +24,7 @@ use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{lock, save_bytes};
+use crate::priority;
 use crate::report::scan::{Outcome, Span};
 use crate::report::{days, prices};
 
@@ -218,27 +219,44 @@ fn read(dir: &Path) -> BTreeMap<String, Day> {
     let Ok(entries) = fs::read_dir(dir) else {
         return BTreeMap::new();
     };
-    entries
+    let days: Vec<String> = entries
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
             let day = name.strip_suffix(".json")?;
             day.parse::<Date>().ok()?;
-            // One that doesn't read is as good as version 0: read again.
-            let kept = fs::read(e.path())
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Day>(&b).ok())
-                .unwrap_or_default();
-            Some((
-                day.to_owned(),
-                Day {
-                    day: day.to_owned(),
-                    ..kept
-                },
-            ))
+            Some(day.to_owned())
         })
-        .collect()
+        .collect();
+    let one = |day: &String| {
+        // One that doesn't read is as good as version 0: read again.
+        let kept = fs::read(path(dir, day))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Day>(&b).ok())
+            .unwrap_or_default();
+        let day = day.clone();
+        (day.clone(), Day { day, ..kept })
+    };
+    // Side by side: the charts wait for a hundred of them to open.
+    let follow = priority::follow();
+    std::thread::scope(|scope| {
+        let part = days.len().div_ceil(READERS).max(1);
+        let parts: Vec<_> = days
+            .chunks(part)
+            .map(|days| {
+                scope.spawn(move || {
+                    follow();
+                    days.iter().map(one).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let read = parts.into_iter().map(|p| p.join().expect("a panic aborts"));
+        read.flatten().collect()
+    })
 }
+
+/// How many threads read the days kept.
+const READERS: usize = 8;
 
 /// The days kept in `dir`, ready to add up.
 pub fn load(dir: &Path) -> Vec<Day> {
