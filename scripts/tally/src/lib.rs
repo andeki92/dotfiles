@@ -8,6 +8,7 @@ pub mod git;
 pub mod history;
 pub mod input;
 pub mod limits;
+pub mod priority;
 pub mod readings;
 pub mod render;
 pub mod report;

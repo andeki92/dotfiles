@@ -307,6 +307,13 @@ fn copy(text: &str) -> bool {
 /// How often the transcripts are read again while the screen is open.
 const EVERY: Duration = Duration::from_secs(300);
 
+/// Keys closer together than this get sketches of the charts: a terminal takes
+/// in whole ones about as fast as this, and what it hasn't yet piles up.
+const HURRY: Duration = Duration::from_millis(250);
+
+/// How long the keys rest before a sketch is drawn whole.
+const REST: Duration = Duration::from_millis(150);
+
 /// Shows `app` until it is left. `update` reads what is new; it takes a
 /// moment, so it runs beside the screen.
 pub fn run(
@@ -328,6 +335,9 @@ pub fn run(
     let mut read = Instant::now();
     let mut held = Held::default();
     let mut drawn = None;
+    // Whether a key asked for this frame, when the last such was out, and
+    // whether this key came right after.
+    let (mut pressed, mut answered, mut hurry) = (false, None::<Instant>, false);
     loop {
         let (cols, rows, cell) = term.size();
         // A new size may have cleared what the terminal held, and a refresh
@@ -338,12 +348,24 @@ pub fn run(
             held = Held::default();
         }
         let screen = views::draw(&mut app, cols, rows, cell.filter(|_| pictures));
-        out.push_str(&held.show(&screen));
+        out.push_str(&if hurry {
+            held.sketch(&screen)
+        } else {
+            held.show(&screen)
+        });
         // Of a frame cut short nobody knows what arrived: all of it goes out
         // again.
         drawn = term::print(&out).then_some((cols, rows, cell));
+        if pressed {
+            answered = Some(Instant::now());
+        }
         loop {
-            let Some(keys) = term.keys(Duration::from_millis(200)) else {
+            let wait = if held.rough() {
+                REST
+            } else {
+                Duration::from_millis(200)
+            };
+            let Some(keys) = term.keys(wait) else {
                 return Ok(());
             };
             let refresh = keys.contains(&Key::Char('r'));
@@ -355,7 +377,9 @@ pub fn run(
                 start(&mut app);
                 read = Instant::now();
             }
-            let mut stir = again || !keys.is_empty();
+            pressed = !keys.is_empty();
+            hurry = pressed && answered.is_some_and(|t| t.elapsed() < HURRY);
+            let mut stir = again || pressed || held.rough();
             for key in keys {
                 if !app.press(key) {
                     return Ok(());
