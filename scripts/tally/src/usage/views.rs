@@ -261,9 +261,9 @@ fn foot(sc: &mut Screen, app: &App) {
         keys.extend([("p", "project"), ("s", "Claude/pi")]);
     }
     match app.view {
-        View::Trends => keys.extend([("g", "who/project/model/source"), ("m", "measure")]),
+        View::Trends => keys.extend([("g", "model/who/project/source"), ("m", "measure")]),
         View::Wasted => keys.push(("g", "refused/failed/checks")),
-        View::Overview => keys.push(("⏎", "trend")),
+        View::Overview => keys.extend([("g", "group"), ("⏎", "trend")]),
         _ => {}
     }
     keys.extend([("y", "copy"), ("r", "refresh"), ("q", "close")]);
@@ -285,14 +285,19 @@ fn title(sc: &mut Screen, x: usize, y: usize, text: &str, note: &str) {
     sc.put(end + 2, y, fg(GREY), note);
 }
 
-/// The totals across the top, what the work was by who did it, and under
-/// that the period's own lists.
+/// The totals across the top, what the work was by model or another group,
+/// and under that the period's own lists.
 fn overview(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
     let project = app.project.clone();
     let project = project.as_deref();
     let of = |of| app.counts.series(shown.of(app), of);
     let n = shown.periods.len();
-    let (all, who, projects) = (of(Of::All), of(Of::Who), of(Of::Project));
+    // Beside the group is the projects' list, unless they are the group.
+    let beside = match app.group {
+        Group::Project => Group::Model,
+        _ => Group::Project,
+    };
+    let (all, each, others) = (of(Of::All), of(app.group.of().0), of(beside.of().0));
     let missed = |outcome| {
         let each = of(Of::Missed(outcome));
         let sum = |i: usize| each.iter().map(|s| s.points[i].calls as f64).sum();
@@ -336,7 +341,7 @@ fn overview(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
     let left = body.h - 5;
     let lists = (left * 2 / 5).clamp(6, 13);
     let colour = |i: usize| COLOURS.get(i).copied().unwrap_or(FAINT);
-    let mut layers: Vec<(Rgb, Vec<f64>)> = who
+    let mut layers: Vec<(Rgb, Vec<f64>)> = each
         .iter()
         .take(COLOURS.len())
         .enumerate()
@@ -346,7 +351,7 @@ fn overview(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
         })
         .collect();
     let rest = |i: usize| {
-        let rest = who.iter().skip(COLOURS.len());
+        let rest = each.iter().skip(COLOURS.len());
         rest.map(|s| s.points[i].value.total()).sum()
     };
     layers.push((FAINT, (0..n).map(rest).collect()));
@@ -368,13 +373,13 @@ fn overview(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
         sc,
         app,
         shown,
-        &who,
+        &each,
         Rect::new(body.x, y, half - 3, rows + 1),
-        "Who did the work",
+        app.group,
         true,
     );
     let at = Rect::new(body.x + half, y, half - 3, rows + 1);
-    list(sc, app, shown, &projects, at, "Projects", false);
+    list(sc, app, shown, &others, at, beside, false);
     if hours {
         let x = body.x + body.w - when;
         title(sc, x, y, "When", "by the hour");
@@ -412,9 +417,10 @@ fn list(
     shown: &Shown,
     all: &[Series],
     at: Rect,
-    name: &str,
+    group: Group,
     keys: bool,
 ) {
+    let name = group.of().1;
     title(sc, at.x, at.y, name, "");
     let i = shown.cursor;
     let cost = |s: &Series| s.points[i].value.total();
@@ -461,7 +467,7 @@ fn list(
         if keys {
             x = sc.put(x, y, fg(rgb), "■") + 1;
         }
-        sc.put_in(x, y, at.x + label - x, fg(TEXT), &s.name);
+        sc.put_in(x, y, at.x + label - x, fg(TEXT), group.short(&s.name));
         let delta = shown.change(|i| Some(cost_at(s, i)));
         sc.put_right(at.x + at.w - change, y, fg(TEXT), &usd(cost(s)));
         sc.put_right(at.x + at.w, y, fg(delta.rgb(true)), &delta.text());
@@ -498,10 +504,10 @@ fn trends(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
             (of, "Failed tests, lints and builds", Metric::Calls)
         }
         (true, ..) => (Of::Missed(Outcome::Refused), "Refused calls", Metric::Calls),
-        (false, Group::Who, _) => (Of::Who, "Who did the work", app.metric),
-        (false, Group::Project, _) => (Of::Project, "Projects", app.metric),
-        (false, Group::Model, _) => (Of::Model, "Models", app.metric),
-        (false, Group::Source, _) => (Of::Source, "Claude Code and pi", app.metric),
+        (false, group, _) => {
+            let (of, name) = group.of();
+            (of, name, app.metric)
+        }
     };
     let (what, show, short) = if wasted {
         ("", count as Show, count as Show)
@@ -584,7 +590,8 @@ fn trends(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
         sc.put_in(body.x, body.y + 3, body.w, fg(GREY), &by);
     } else {
         let v = values[shown.cursor].map_or("–".into(), show);
-        let end = sc.put(body.x, body.y + 1, fg(ORANGE), &chosen.name);
+        let name = app.group.short(&chosen.name);
+        let end = sc.put(body.x, body.y + 1, fg(ORANGE), name);
         let end = sc.put(end + 2, body.y + 1, bold(TEXT), &v);
         let change = shown.change(|i| values[i]);
         let rgb = change.rgb(metric != Metric::Cached);
@@ -646,7 +653,12 @@ fn trends(sc: &mut Screen, app: &mut App, shown: &Shown, body: Rect) {
         }
         app.hits.push((row, Hit::Row(r)));
         let get = |i: usize| s.points[i].get(metric);
-        sc.put_in(body.x + 1, y, label - 1, fg(TEXT), &s.name);
+        let name = if wasted {
+            &s.name
+        } else {
+            app.group.short(&s.name)
+        };
+        sc.put_in(body.x + 1, y, label - 1, fg(TEXT), name);
         let v = get(shown.cursor);
         let style = if v.is_some_and(|v| v > 0.0) {
             TEXT
@@ -1127,9 +1139,43 @@ mod tests {
         assert!(text.contains("2 Trends"));
         assert_eq!(app.chosen, Some(name.clone()));
         assert!(
-            text.lines().nth(3).unwrap().trim_start().starts_with(&name),
+            text.lines()
+                .nth(3)
+                .unwrap()
+                .trim_start()
+                .starts_with(Group::Model.short(&name)),
             "{text}"
         );
+    }
+
+    #[test]
+    fn it_opens_on_the_models_of_claude_code_and_pi_together() {
+        let mut app = app();
+        // The week under way: pi has joined by then.
+        let text = press(&mut app, ">");
+        assert!(
+            text.contains("Models") && text.contains("Projects"),
+            "{text}"
+        );
+        assert!(text.contains("■ opus-5-6") && text.contains("■ gpt-6.3-astra"));
+        assert!(app.table.contains("| claude-opus-5-6 |"), "{}", app.table);
+        assert!(press(&mut app, "s").contains("■ opus-5-6"));
+        let pi = press(&mut app, "s");
+        assert!(pi.contains("■ gpt-6.3-astra") && !pi.contains("opus-5-6"));
+    }
+
+    #[test]
+    fn the_overview_and_the_trends_are_of_the_same_group() {
+        let mut app = app();
+        let who = press(&mut app, "g");
+        assert!(who.contains("Who did the work") && who.contains("■ main/build"));
+        assert!(press(&mut app, ".").contains("Who did the work"));
+        // Projects aren't listed twice.
+        let projects = press(&mut app, "1g");
+        assert!(projects.contains("■ shop") && projects.contains("Models"));
+        assert_eq!(projects.matches("Projects").count(), 1, "{projects}");
+        assert!(press(&mut app, "g").contains("■ Claude Code"));
+        assert!(press(&mut app, "g").contains("■ opus-5-6"));
     }
 
     #[test]
@@ -1144,7 +1190,7 @@ mod tests {
     #[test]
     fn a_name_chosen_in_the_overview_is_kept_when_its_row_moves() {
         let mut app = app();
-        press(&mut app, "v");
+        press(&mut app, "gv");
         let (name, mut rows) = (app.chosen.clone(), BTreeSet::new());
         for _ in 0..8 {
             press(&mut app, "<");
@@ -1234,7 +1280,7 @@ mod tests {
     #[test]
     fn claude_code_and_pi_are_looked_at_together_or_apart() {
         let mut app = app();
-        let both = press(&mut app, "2");
+        let both = press(&mut app, "2g");
         assert!(both.contains("pi/worker") && both.contains("main/build"));
         let claude = press(&mut app, "s");
         assert!(claude.contains("Claude Code · all projects") && !claude.contains("pi/worker"));

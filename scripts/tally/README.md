@@ -144,15 +144,16 @@ made-up one.
 
 | View | Shows |
 |---|---|
-| Overview | cost by who did the work, the projects, the hours, and what changed |
-| Trends | one skill, agent, project or model, or Claude Code beside pi, over time: its cost, cost a run, runs, replies or cache hits |
+| Overview | cost by model, the projects, the hours, and what changed |
+| Trends | one model, skill, agent or project, or Claude Code beside pi, over time: its cost, cost a run, runs, replies or cache hits |
 | Issues | what each issue cost, as a dot on its last day, and what went into it |
 | Wasted | each kind of refused call, failed call or failed check, and whether it is going away |
 | Limits | the plan windows open now, where the pace so far ends, and how full the ones before got |
 
 `1` to `5` pick a view, the arrows a period and a row, and `b` goes between
 days, weeks and months. `p` narrows everything to one project (`P` goes back,
-`a` shows all), and `s` to Claude Code or pi. Limits always shows
+`a` shows all), and `s` to Claude Code or pi. `g` groups Overview and Trends by
+model, by who did the work, by project, or by Claude Code and pi. Limits always shows
 Claude's plan, beside Claude Code's work alone. `y` copies the table on screen as Markdown, to hand to an agent
 that is to improve a skill. The line at the bottom has the rest. A click works
 too.
