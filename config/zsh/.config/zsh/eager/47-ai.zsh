@@ -59,7 +59,8 @@ function _pi_launch {
     print -u2 "pi: the sandboxed launcher $launcher is missing; run scripts/pi-setup.sh"
     return 127
   fi
-  NO_ANON_PING=1 DO_NOT_TRACK="${DO_NOT_TRACK:-1}" "$launcher" "$@"
+  # Copy through the terminal (and herdr), without requiring a native clipboard.
+  PI_CLIPBOARD_OSC52=1 NO_ANON_PING=1 DO_NOT_TRACK="${DO_NOT_TRACK:-1}" "$launcher" "$@"
 }
 
 function pi {
