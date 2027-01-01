@@ -9,18 +9,21 @@ unalias c claude pi pi-unsafe 2>/dev/null
 # GIT_CONFIG_* trio eager/10-platform.zsh exports, so agents reach gitlab.com
 # only through 0th's `1st`. `claude plugin ...` keeps it: adding and updating
 # the private zeroth marketplace needs your glab login.
-_claude_strip=(env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0)
+#
+# The count is set to 0, at which git ignores the other two, and not unset: Rex
+# resumes an agent from a shell that exports the trio again, and can only give
+# it back a value it had (config/rex's init.lua).
+_claude_strip=(env -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 GIT_CONFIG_COUNT=0)
 function claude {
   [[ "${1:-}" == plugin ]] && { command claude "$@"; return; }
   "${_claude_strip[@]}" claude "$@"
 }
 
 # c — Claude Code with tracking on, so the flag-gated features DO_NOT_TRACK
-# hides (/advisor among them) work, on the latest Opus at high effort with the
-# latest Fable as advisor. Aliases, not version ids, so a new model needs no
-# edit here. --effort is passed because Opus 5.5 and later ignore the
-# top-level effortLevel setting and start at medium; the flag ranks below
-# /effort, so a level picked mid-session still wins.
+# hides work, on the latest Opus at high effort. An alias, not a version id, so
+# a new model needs no edit here. --effort is passed because Opus 5.5 and later
+# ignore the top-level effortLevel setting and start at medium; the flag ranks
+# below /effort, so a level picked mid-session still wins.
 #
 # Code Mode (experimental) is on by default (0th's ADR-050); a session started
 # in it resumes only with it on. `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 c` opts
@@ -33,7 +36,7 @@ function claude {
 # `ant auth login --profile security-research` wrote. A named profile ranks
 # above /login; `/status` shows a Profile row when it is the one in use.
 function c {
-  local -a flags=(--model opus --effort high --advisor fable) profile=()
+  local -a flags=(--model opus --effort high) profile=()
   if [[ "${1:-}" == --sr ]]; then
     shift
     profile=(ANTHROPIC_PROFILE=security-research)

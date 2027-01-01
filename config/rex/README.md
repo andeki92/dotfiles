@@ -1,7 +1,7 @@
 # rex — terminal multiplexer
 
 [Rex](https://www.superlogical.com/rex/docs) reads one Lua file,
-`~/.config/rex/init.lua`. Here it does three things:
+`~/.config/rex/init.lua`. Here it does four things:
 
 - It loads `~/.config/rex/rex-acp.lua`, which
   [rex-acp](https://gitlab.com/bache-klever/rex-acp) writes and keeps up to
@@ -14,6 +14,9 @@
 - `cmd+i` opens [grove](../../scripts/grove/README.md), the tasks of the project
   the focused pane is in as a tree, in the same way. `p` in it switches between
   the projects listed for `cmd+b` below. It is also "Grove" in the palette.
+- It has Rex's [Program Resume](https://www.superlogical.com/rex/docs/features/session-restore)
+  keep the environment `c` starts Claude Code with, so an agent that comes back
+  after a server restart is set up as it was.
 
 Over a session on another machine, both open there and show that machine's
 usage and tasks. The program has to be installed on it; the pane says so when
@@ -29,6 +32,7 @@ The server keeps its own state (`logs/`, `.claude/`) beside init.lua in
 mkdir -p ~/.config/rex      # so stow links the file, not the whole folder
 stow rex
 rex-acp rex-setup           # writes ~/.config/rex/rex-acp.lua and reloads Rex
+rex skill setup --agent claude  # the hook that tells Rex which conversation to resume
 ```
 
 Then list the machine's projects for `cmd+b` in `~/.config/rex/projects.lua`,

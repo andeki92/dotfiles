@@ -12,11 +12,11 @@ default = "c"
 command = ["zsh", "-fc", 'CLAUDE_CODE_EXECUTABLE="$HOME/.config/rex-acp/claude-via-c" exec rex-acp claude-agent -- "$@"', "c"]
 mode = "auto"
 
-# What `c` runs, without Code Mode: Claude Code on the latest Opus at high effort, with the latest
-# Fable as advisor. Tracking on, so flag-gated features such as the advisor work.
+# What `c` runs, without Code Mode: Claude Code on the latest Opus at high effort. Tracking on, so
+# flag-gated features work.
 [agents.opus]
 adapter = "claude"
-args = ["--model", "opus", "--effort", "high", "--advisor", "fable"]
+args = ["--model", "opus", "--effort", "high"]
 env = { DO_NOT_TRACK = "0" }
 
 # Cheap and fast, for quick questions.
