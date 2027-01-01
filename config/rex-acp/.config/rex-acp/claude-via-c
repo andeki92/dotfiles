@@ -1,6 +1,6 @@
 #!/bin/zsh -f
 # Claude Code started by `c`, however and wherever your zsh defines it today:
-# Code Mode, the model and advisor flags, tracking on, the gitlab.com helper
+# Code Mode, the model and effort flags, tracking on, the gitlab.com helper
 # kept out. rex-acp's `c` agent points its Claude adapter here through
 # CLAUDE_CODE_EXECUTABLE.
 #

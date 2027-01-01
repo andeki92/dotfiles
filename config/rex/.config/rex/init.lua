@@ -6,6 +6,20 @@ do
   if acp ~= nil then acp() end
 end
 
+-- After a server restart Rex resumes each Claude Code conversation in its pane
+-- (Program Resume), from a fresh shell. It gives back only the variables a rule
+-- keeps, so these are the ones `c` sets (config/zsh's eager/47-ai.zsh): without
+-- them a resumed agent loses Code Mode or its workspace, or gets your gitlab.com
+-- credential helper back. A Rex too old to resume programs has no rex.set.
+for _, name in ipairs(rex.set and {
+  "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE",
+  "DO_NOT_TRACK",
+  "ANTHROPIC_PROFILE",
+  "GIT_CONFIG_COUNT",
+} or {}) do
+  rex.set("resume.trust.claude.env." .. name, "keep")
+end
+
 -- Starts one of this repo's programs, named by $1, on the machine the pane is
 -- on. Its home can differ from this one's, so only that machine's shell can
 -- say where the program is.
