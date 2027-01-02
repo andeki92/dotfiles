@@ -124,6 +124,16 @@ keeps any it cannot prove finished
 report mode, and bootstrap keeps its installed copy current. A new shell
 says when it has stopped completing runs.
 
+## Local snapshots
+
+Time Machine's local snapshots hold every file deleted since each was made,
+build output included, whatever Time Machine is told to exclude.
+`scripts/snapshot-thinner/` thins them when free space runs low, removes one
+that a failed backup left mounted, and says so in a new shell when that takes
+an administrator ([its README](scripts/snapshot-thinner/README.md)). Install
+it per machine with `scripts/snapshot-thinner/snapshot-thinnerctl install`;
+bootstrap keeps its installed copy current.
+
 ## Status line and usage charts
 
 `scripts/tally/` is a small Rust program ([its README](scripts/tally/README.md))
@@ -165,6 +175,7 @@ opens it for the project you are in. Bootstrap builds it the same way.
 │   ├── grove/            # a project's tasks as a tree (Rust)
 │   ├── installers.sh     # CLIs with their own installers (Claude Code, hf)
 │   ├── *-setup.sh, pi-*  # per-role setup, run by bootstrap.sh
+│   ├── snapshot-thinner/ # keeps Time Machine's local snapshots from filling the disk
 │   ├── tally/            # Claude Code's status line and usage charts (Rust)
 │   └── worktree-sweep/   # daily removal of finished git worktrees
 ├── CONTEXT.md            # vocabulary for people and agents

@@ -1,0 +1,378 @@
+#!/usr/bin/env bash
+#
+# snapshot-thinnerctl: install, run and inspect the launchd job that keeps
+# Time Machine's local snapshots from filling the disk (README.md here).
+#
+# Usage:
+#   ./snapshot-thinnerctl install [--floor GIB] [--target GIB] [--max-age HOURS]
+#                                     # copy the script and load the job; a setting not given stays as it was
+#   ./snapshot-thinnerctl uninstall   # unload and remove the job and its copy (state and logs stay)
+#   ./snapshot-thinnerctl status      # loaded or not, free space, and what needs a look
+#   ./snapshot-thinnerctl run         # run now through launchd
+#   ./snapshot-thinnerctl check       # say what a run would do, and change nothing
+#   ./snapshot-thinnerctl logs        # tail what the job did
+
+set -euo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SOURCE="$SELF_DIR/snapshot_thinner.py"
+
+LABEL="local.snapshot-thinner"
+PLIST_PATH="$HOME/Library/LaunchAgents/${LABEL}.plist"
+LOG_PATH="$HOME/Library/Logs/${LABEL}.log"
+
+# What an installed job runs with comes first, so a shell with other
+# variables still reads the state the job writes, and a reinstall keeps the
+# settings the job had.
+job_value() {
+  [[ -f "$PLIST_PATH" ]] || return 0
+  plutil -extract "EnvironmentVariables.$1" raw -o - "$PLIST_PATH" 2>/dev/null || true
+}
+STATE_HOME="$(job_value XDG_STATE_HOME)"
+STATE_HOME="${STATE_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}}"
+STATE_DIR="$STATE_HOME/snapshot-thinner"
+# The job runs this installed copy, never the checkout: a checkout can be on
+# another branch, mid-rebase or holding uncommitted edits when the timer fires.
+LIBEXEC="$HOME/.local/libexec/snapshot-thinner"
+INSTALLED="$LIBEXEC/snapshot_thinner.py"
+# The launcher's name is what Login Items shows for the job.
+LAUNCHER="$LIBEXEC/snapshot-thinner"
+DOMAIN="gui/$(id -u)"
+
+# The stopgap this job replaces where it finds it: a shell script and a plist
+# put in place by hand.
+OLD_LABEL="no.bacheklever.snapshot-thinner"
+OLD_PLIST="$HOME/Library/LaunchAgents/${OLD_LABEL}.plist"
+OLD_SCRIPT="$HOME/.local/bin/snapshot-thinner"
+
+usage() {
+  sed -n '6,13p' "$0" | sed 's/^# //' >&2
+  exit 1
+}
+
+die() {
+  echo "snapshot-thinnerctl: $*" >&2
+  exit 1
+}
+
+# The Python the job runs, pinned to its minor version, as worktree-sweepctl
+# pins its own: a tool that deletes should not change interpreter unannounced.
+find_python() {
+  local base ver candidate
+  for base in /opt/homebrew/bin/python3 /usr/local/bin/python3 "$(command -v python3 || true)"; do
+    [[ -n "$base" && -x "$base" ]] || continue
+    ver="$("$base" -c 'import sys; v = sys.version_info; print(f"{v[0]}.{v[1]}" if v >= (3, 11) else "")' 2>/dev/null)" || continue
+    [[ -n "$ver" ]] || continue
+    candidate="${base%/bin/python3}/opt/python@$ver/bin/python$ver"
+    if [[ -x "$candidate" ]]; then
+      echo "$candidate"
+    else
+      "$base" -c 'import os, sys; print(os.path.realpath(sys.executable))'
+    fi
+    return 0
+  done
+  return 1
+}
+
+code_version() {
+  local sha
+  sha="$(git -C "$SELF_DIR" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+  if ! git -C "$SELF_DIR" diff --quiet HEAD -- snapshot_thinner.py 2>/dev/null; then
+    sha+="-dirty"
+  fi
+  echo "$sha"
+}
+
+xml_escape() {
+  local s="$1"
+  # bash 5.2 reads & in a replacement as the matched text; macOS's 3.2 doesn't
+  shopt -u patsub_replacement 2>/dev/null || true
+  s="${s//&/&amp;}"
+  s="${s//</&lt;}"
+  s="${s//>/&gt;}"
+  printf '%s' "$s"
+}
+
+# Copy the script and write the launcher, each replaced in one step, so a run
+# that starts meanwhile sees the old files or the new ones.
+install_code() {
+  local python="$1" version="$2" tmp
+  mkdir -p "$LIBEXEC" && chmod 700 "$LIBEXEC" || return 1
+  tmp="$(mktemp "$LIBEXEC/.install.XXXXXX")" || return 1
+  cp -- "$SOURCE" "$tmp" && chmod 600 "$tmp" && mv -f -- "$tmp" "$INSTALLED" || return 1
+  tmp="$(mktemp "$LIBEXEC/.install.XXXXXX")" || return 1
+  cat >"$tmp" <<LAUNCH || return 1
+#!/bin/bash
+# snapshot-thinner's launchd entry point, written by snapshot-thinnerctl install.
+# Code $version; Python pinned by version (snapshot-thinnerctl, find_python).
+python=$(printf %q "$python")
+[[ -x "\$python" ]] || { echo "snapshot-thinner: \$python is gone; run snapshot-thinnerctl install" >&2; exit 127; }
+export SNAPSHOT_THINNER_VERSION=$(printf %q "$version")
+exec "\$python" -I $(printf %q "$INSTALLED") "\$@"
+LAUNCH
+  chmod 700 "$tmp" && mv -f -- "$tmp" "$LAUNCHER"
+}
+
+setting_entry() {
+  [[ -n "$2" ]] || return 0
+  printf '        <key>%s</key>\n        <string>%s</string>\n' "$1" "$2"
+}
+
+# System folders only: every tool the job runs is macOS's own.
+write_plist() {
+  local out="$1" floor="$2" target="$3" max_age="$4"
+  cat >"$out" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>${LABEL}</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>$(xml_escape "$LAUNCHER")</string>
+        <string>--notify</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>LANG</key>
+        <string>en_US.UTF-8</string>
+        <key>XDG_STATE_HOME</key>
+        <string>$(xml_escape "$STATE_HOME")</string>
+$(setting_entry SNAPSHOT_THINNER_FLOOR_GIB "$floor")
+$(setting_entry SNAPSHOT_THINNER_TARGET_GIB "$target")
+$(setting_entry SNAPSHOT_THINNER_MAX_AGE_HOURS "$max_age")
+    </dict>
+
+    <!-- every ten minutes, and once when the job loads -->
+    <key>StartInterval</key>
+    <integer>600</integer>
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- Not a background job: builds fill the disk when the Mac is busiest, and
+         a background job then waits minutes for its turn while tmutil times out. -->
+
+    <key>StandardOutPath</key>
+    <string>$(xml_escape "$LOG_PATH")</string>
+    <key>StandardErrorPath</key>
+    <string>$(xml_escape "$LOG_PATH")</string>
+</dict>
+</plist>
+PLIST
+}
+
+loaded() { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+
+# Busy in any state but "not running": launchd shows a job it is still starting
+# as xpcproxy or spawn scheduled. The job's own state is the first one printed.
+running() {
+  local out state='state = ([a-z ]+)'
+  out="$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null)" || return 1
+  [[ "$out" =~ $state && "${BASH_REMATCH[1]}" != "not running" ]]
+}
+
+# A thinning can take ten minutes.
+wait_idle() {
+  local i
+  for ((i = 0; i < 900; i++)); do
+    running || return 0
+    sleep 1
+  done
+  die "a run has been going for 15 minutes; try again when it ends"
+}
+
+bootout() {
+  loaded || return 0
+  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  local i
+  for ((i = 0; i < 20; i++)); do
+    loaded || return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+unload() { bootout || die "launchd did not unload $LABEL"; }
+
+# What a job is made of, kept aside until the new one has loaded.
+JOB_FILES=("$INSTALLED" "$LAUNCHER" "$PLIST_PATH")
+
+# Swap the code and the plist: enable before bootstrap (a disabled label
+# refuses to load), and check that launchd has the job.
+swap_job() {
+  local new="$1" python="$2" version="$3"
+  install_code "$python" "$version" || return 1
+  mv -f -- "$new" "$PLIST_PATH" || return 1
+  launchctl enable "$DOMAIN/$LABEL" || return 1
+  launchctl bootstrap "$DOMAIN" "$PLIST_PATH" || return 1
+  loaded
+}
+
+# Swap the job, and put the previous one back, code and plist, if that fails.
+reload() {
+  local work="$1" f had=0
+  shift
+  wait_idle
+  mkdir "$work/previous"
+  for f in "${JOB_FILES[@]}"; do
+    if [[ -f "$f" ]]; then cp -p -- "$f" "$work/previous/"; fi
+  done
+  [[ -f "$PLIST_PATH" ]] && had=1
+  unload
+  swap_job "$work/job.plist" "$@" && return 0
+
+  bootout || true
+  for f in "${JOB_FILES[@]}"; do
+    if [[ -f "$work/previous/$(basename "$f")" ]]; then
+      mv -f -- "$work/previous/$(basename "$f")" "$f" || die "the new job failed to load, and $f could not be put back: $LABEL is NOT loaded"
+    else
+      rm -f -- "$f"
+    fi
+  done
+  (( had )) || die "the new job failed to load; nothing is installed"
+  if launchctl bootstrap "$DOMAIN" "$PLIST_PATH" && loaded; then
+    die "the new job failed to load; the previous job and its code are back"
+  fi
+  die "the new job failed to load, and so did the previous one: $LABEL is NOT loaded. Its files are back; run install again"
+}
+
+# Only once the new job is loaded, so the disk is never left unwatched. The
+# script goes only if it is the stopgap: its name is one anything could take.
+retire_stopgap() {
+  [[ -f "$OLD_PLIST" ]] || return 0
+  launchctl bootout "$DOMAIN/$OLD_LABEL" 2>/dev/null || true
+  rm -f -- "$OLD_PLIST"
+  if [[ -f "$OLD_SCRIPT" ]] && grep -q 'tmutil thinlocalsnapshots' "$OLD_SCRIPT"; then
+    rm -f -- "$OLD_SCRIPT"
+  fi
+  echo "retired the stopgap $OLD_LABEL; its log goes on in $STATE_DIR/log"
+}
+
+whole_number() {
+  [[ "$2" =~ ^[1-9][0-9]*$ ]] || die "$1 takes a whole number above 0, not '$2'"
+}
+
+cmd_install() {
+  local floor target max_age
+  floor="$(job_value SNAPSHOT_THINNER_FLOOR_GIB)"
+  target="$(job_value SNAPSHOT_THINNER_TARGET_GIB)"
+  max_age="$(job_value SNAPSHOT_THINNER_MAX_AGE_HOURS)"
+  while [[ $# -gt 0 ]]; do
+    [[ $# -ge 2 ]] || die "$1 needs a value"
+    whole_number "$1" "$2"
+    case "$1" in
+      --floor) floor="$2" ;;
+      --target) target="$2" ;;
+      --max-age) max_age="$2" ;;
+      *) die "unknown argument: $1" ;;
+    esac
+    shift 2
+  done
+  (( ${target:-300} > ${floor:-150} )) || die "the target (${target:-300} GiB) must be above the floor (${floor:-150} GiB)"
+  [[ -f "$SOURCE" ]] || die "can't find $SOURCE"
+  local python version
+  python="$(find_python)" || die "no python3 >= 3.11 found"
+  version="$(code_version)"
+  if [[ "$version" == *-dirty ]]; then
+    echo "note: installing uncommitted changes to snapshot_thinner.py ($version)" >&2
+  fi
+
+  mkdir -p "$STATE_DIR" "$(dirname "$PLIST_PATH")" "$(dirname "$LOG_PATH")"
+  chmod 700 "$STATE_DIR"
+
+  # Global, for the trap: the new plist, and the previous job while it is swapped.
+  WORK="$(mktemp -d "$STATE_DIR/install.XXXXXX")"
+  trap 'rm -rf -- "$WORK"' EXIT
+  write_plist "$WORK/job.plist" "$floor" "$target" "$max_age"
+  plutil -lint "$WORK/job.plist" >/dev/null || die "the generated plist does not lint"
+  if loaded && cmp -s "$WORK/job.plist" "$PLIST_PATH"; then
+    install_code "$python" "$version" || die "could not write the new copy to $LIBEXEC"
+    echo "job unchanged: $LABEL"
+  else
+    reload "$WORK" "$python" "$version"
+    echo "loaded: $LABEL, every ten minutes"
+  fi
+  retire_stopgap
+  echo "code: $version, python: $python"
+  echo "floor ${floor:-150} GiB, target ${target:-300} GiB, snapshots left mounted go after ${max_age:-48} hours"
+}
+
+cmd_uninstall() {
+  unload
+  rm -f -- "$PLIST_PATH" "$LAUNCHER" "$INSTALLED"
+  rmdir -- "$LIBEXEC" 2>/dev/null || true
+  echo "unloaded and removed $LABEL and its copy; $STATE_DIR stays"
+}
+
+status_field() {
+  plutil -extract "$1" raw -o - "$STATE_DIR/status.json" 2>/dev/null || true
+}
+
+when() {
+  local t="${1%.*}"
+  [[ "$t" =~ ^[0-9]+$ ]] && date -r "$t" '+%Y-%m-%d %H:%M' || echo never
+}
+
+cmd_status() {
+  if loaded; then
+    launchctl print "$DOMAIN/$LABEL" | grep -E '^[[:space:]]*(state|runs|last exit code) =' || true
+  else
+    echo "$LABEL is not loaded"
+  fi
+  if [[ -f "$OLD_PLIST" ]]; then
+    echo "the stopgap $OLD_LABEL is still installed: $(basename "$0") install retires it"
+  fi
+  if [[ -f "$STATE_DIR/status.json" ]]; then
+    echo "last run: $(when "$(status_field run_at)"), $(status_field free_gib) GiB free" \
+      "(floor $(status_field floor_gib), target $(status_field target_gib); code $(status_field code))"
+  fi
+  if [[ -s "$STATE_DIR/attention" ]]; then
+    echo "needs a look:"
+    sed 's/^/  /' "$STATE_DIR/attention"
+  fi
+  if [[ -f "$INSTALLED" ]] && ! cmp -s "$SOURCE" "$INSTALLED"; then
+    echo "the installed copy differs from $SOURCE: $(basename "$0") install updates it"
+  fi
+}
+
+cmd_run() {
+  loaded || die "$LABEL is not loaded; run install first"
+  running && die "a run is already going"
+  launchctl kickstart "$DOMAIN/$LABEL" >/dev/null
+  echo "started through launchd; waiting for it to end..."
+  sleep 1
+  wait_idle
+  cmd_status
+}
+
+# From this checkout, with the settings of the installed job.
+cmd_check() {
+  local python name value
+  python="$(find_python)" || die "no python3 >= 3.11 found"
+  for name in SNAPSHOT_THINNER_FLOOR_GIB SNAPSHOT_THINNER_TARGET_GIB SNAPSHOT_THINNER_MAX_AGE_HOURS; do
+    value="$(job_value "$name")"
+    if [[ -n "$value" ]]; then export "$name=$value"; fi
+  done
+  XDG_STATE_HOME="$STATE_HOME" exec "$python" -I "$SOURCE" --check
+}
+
+cmd_logs() {
+  mkdir -p "$STATE_DIR"
+  touch "$STATE_DIR/log" "$LOG_PATH"
+  tail -f "$STATE_DIR/log" "$LOG_PATH"
+}
+
+case "${1:-}" in
+  install)   shift; cmd_install "$@" ;;
+  uninstall) cmd_uninstall ;;
+  status)    cmd_status ;;
+  run)       cmd_run ;;
+  check)     cmd_check ;;
+  logs)      cmd_logs ;;
+  *)         usage ;;
+esac

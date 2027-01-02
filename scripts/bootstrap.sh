@@ -355,6 +355,13 @@ if [[ "$os" == macos && -f "$HOME/Library/LaunchAgents/local.worktree-sweep.plis
   run "$SCRIPTS/worktree-sweep/worktree-sweepctl" install || warn "worktree-sweep install failed: see above"
 fi
 
+# snapshot-thinner's job runs an installed copy too, and likewise only where
+# it was installed by hand.
+if [[ "$os" == macos && -f "$HOME/Library/LaunchAgents/local.snapshot-thinner.plist" ]]; then
+  step "snapshot-thinner"
+  run "$SCRIPTS/snapshot-thinner/snapshot-thinnerctl" install || warn "snapshot-thinner install failed: see above"
+fi
+
 # --- 6. herdr, then each role's own setup.
 step "herdr"
 if command -v herdr >/dev/null 2>&1; then
