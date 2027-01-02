@@ -196,6 +196,28 @@ class Thinner(unittest.TestCase):
         self.assertEqual(self.calls("umount"), [])
         self.assertEqual(self.calls("tmutil", "deletelocalsnapshots"), [])
         self.assertIsNone(self.attention())
+        # however long space stays low, nothing else is blamed while that snapshot waits
+        (self.state / "status.json").write_text(json.dumps(self.status() | {"low_since": time.time() - 31 * 60}))
+        self.run_tool("--notify")
+        self.assertIsNone(self.attention())
+        self.assertEqual(self.calls("osascript"), [])
+
+    def test_what_was_reported_stands_while_a_backup_runs(self):
+        old, place = made(24 * 40), "/Volumes/snaps/old/Data"
+        self.set(free_kib=100 * GIB, snapshots=[old], thin_skips=[old], mounted={old: place}, unmount_ok=False)
+        self.run_tool("--notify")
+        text = self.attention()
+        self.assertIn("could not be removed", text)
+        (self.state / "status.json").write_text(json.dumps(self.status() | {"low_since": time.time() - 31 * 60}))
+        self.set(backup_running=1)
+        self.run_tool("--notify")
+        self.assertEqual(self.attention(), text)
+        self.assertEqual(self.status()["attention"], [old])
+        self.assertEqual((len(self.calls("umount")), len(self.calls("osascript"))), (1, 1))
+        # when the backup is over it tries again, and still says nothing new
+        self.set(backup_running=0)
+        self.run_tool("--notify")
+        self.assertEqual((len(self.calls("umount")), len(self.calls("osascript"))), (2, 1))
 
     def test_an_old_snapshot_that_is_not_mounted_is_time_machines_while_there_is_room(self):
         old = made(72)

@@ -213,6 +213,7 @@ def main() -> int:
 
     # What thinning passes over: a snapshot that is mounted, or one tmutil will not let go.
     stuck: dict[str, str] = {}
+    waiting = False
     old = [d for d in dates if age_hours(d) > max_age]
     if old:
         places, running = mounted(), backup_running()
@@ -222,6 +223,7 @@ def main() -> int:
             if where is None and not low:
                 say(f"{name}: {days:.0f} days old and not mounted; Time Machine's to keep while there is room")
             elif where is not None and running is not False:
+                waiting = True
                 say(f"{name}: {days:.0f} days old and mounted; a backup is running and may be reading it, so it stays")
             elif args.check:
                 say(f"{name}: {days:.0f} days old{f', mounted at {where}' if where else ''}; "
@@ -241,7 +243,7 @@ def main() -> int:
     low_since = (status.get("low_since") or now) if still_low else None
     report = list(stuck.values())
     key = sorted(stuck)
-    if still_low and not stuck and now - low_since >= LOW_MINUTES * 60:
+    if still_low and not stuck and not waiting and now - low_since >= LOW_MINUTES * 60:
         left = snapshots() or []
         report.append(f"Free space is {gib(after)} GiB, under the floor of {floor} GiB, "
                       f"and {'no local snapshot is' if not left else f'only {len(left)} local snapshot(s) are'} left to thin.\n"
@@ -255,6 +257,10 @@ def main() -> int:
     attention = STATE / "attention"
     if report:
         write_private(attention, "\n\n".join(report) + "\n")
+    elif waiting:
+        # A backup may be reading a snapshot this run left alone, so the run
+        # learnt nothing about it: what the last one reported stands.
+        key = status.get("attention") or []
     else:
         attention.unlink(missing_ok=True)
     if key and key != status.get("attention"):
